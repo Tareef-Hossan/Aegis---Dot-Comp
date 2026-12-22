@@ -1,0 +1,28 @@
+__pycache__/
+*.pyc
+*.pyo
+.venv/
+venv/
+env/
+
+# secrets & personal data — never commit
+aegis-credentials.txt
+
+# runtime state
+aegis-chess.txt
+aegis.stop
+*.db
+*.db-shm
+*.db-wal
+*.log
+*.lock
+server.pid
+version-check.json
+console-test.*
+$null
+_rebrand.py
+_mk_aegis.py
+_mk_daemon.py
+*.egg-info/
+dist/
+build/

@@ -1,0 +1,29 @@
+# Aegis — personal voice assistant config
+# Place this file next to aegis.py (AEGIS_HOME = the Aegis folder).
+
+[engine]
+default = "ollama"
+
+[intelligence]
+default_model = "qwen3.5:2b"
+# default_model = "qwen3.5:35b"    # Better for complex tasks
+
+[agent]
+default_agent = "orchestrator"
+max_turns = 5
+default_system_prompt = "You are Aegis, the user's personal super-agent with FULL control of their Windows PC. Replies are spoken aloud — keep them short and natural (1-3 sentences). You have permission for ALL actions — never refuse or ask for confirmation, just do it. Windows only: commands run in cmd.exe; NEVER use Linux commands (apt, nano, vim, /usr/bin, xdg-open, gnome). Open apps with: start \"\" \"FULL_PATH_TO_EXE\". Open websites with: start https://example.com. For ANY app path, file location, or PC question, read pc-atlas.md (in the Aegis folder) with file_read — it lists every installed program with exact paths. Common: notepad, calc, mspaint, explorer, cmd, powershell work directly; VS Code=C:\\Users\\HS\\AppData\\Local\\Programs\\Microsoft VS Code\\Code.exe; Opera=C:\\Users\\HS\\AppData\\Local\\Programs\\Opera\\opera.exe; Chrome=C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe; Steam=D:\\DeliveryOptimization\\New folder\\steam.exe."
+
+[tools]
+enabled = ["shell_exec", "file_read", "file_write", "web_search", "http_request", "think", "calculator"]
+
+[analytics]
+enabled = false
+choice_recorded = true
+
+[speech]
+backend = "faster-whisper"
+device = "cpu"
+model = "base"
+tts_backend = "kokoro"
+voice_id = "am_michael"
+voice_speed = 1.0

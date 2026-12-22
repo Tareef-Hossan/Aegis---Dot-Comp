@@ -1,0 +1,32 @@
+Aegis Special Wordlist
+======================
+Words the speech recognizer should learn. One word or phrase per line.
+Aegis reads this file to bias transcription — add names, slang, software
+names, and search terms you use often.
+
+Examples (edit freely):
+HS
+Aegis
+Devin
+Cursor
+BlueStacks
+Opera GX
+WhatsApp
+SteamUnlocked
+eFootball
+EA Sports FC
+uTorrent
+WinRAR
+TLauncher
+Minecraft
+WPS Office
+Malwarebytes
+TrueView
+Avro Keyboard
+Denuvo
+Tareef
+Sayaan
+Shafeen
+cyan = Sayaan
+sayan = Sayaan
+saiyan = Sayaan
