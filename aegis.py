@@ -1558,6 +1558,17 @@ def _ocr_find(query: str):
         return None
 
 
+def _scroll(clicks: int) -> None:
+    """Mouse-wheel scroll at the current cursor position. + = down."""
+    u = ctypes.windll.user32
+    remaining = abs(clicks)
+    delta = 120 if clicks > 0 else -120
+    while remaining > 0:
+        u.mouse_event(0x0800, 0, 0, delta, 0)  # MOUSEEVENTF_WHEEL
+        remaining -= 1
+        time.sleep(0.03)
+
+
 def _screen_pos_desc(x: float, y: float) -> str:
     u = ctypes.windll.user32
     sw, sh = u.GetSystemMetrics(0), u.GetSystemMetrics(1)
@@ -2901,6 +2912,26 @@ def main() -> None:
                 print_say(reply)
                 speak(reply)
                 return True
+
+        # --- Scroll / Shorts-Reels navigation (mouse wheel at cursor) ---
+        sm = re.match(r"^(?:please\s+)?(?:scroll|swipe|go)\s+(up|down)(?:\s+(\d+))?(?:\s+(?:times|clicks|notches|pages|strokes))?(?:\s+(?:on\s+)?(?:my\s+|the\s+)?(?:screen|page|window))?\s*$", t)
+        if sm:
+            n = int(sm.group(2)) if sm.group(2) else 4
+            _scroll(n if sm.group(1) == "down" else -n)
+            reply = f"Scrolled {sm.group(1)} {n} times."
+            print_say(reply)
+            speak(reply)
+            return True
+        vm = re.match(r"^(?:please\s+)?(next|previous|last|prev)\s+(shorts?|reels?|stories)\b", t)
+        if vm:
+            direction = -5 if vm.group(1) in ("previous", "last", "prev") else 5
+            _scroll(direction)
+            w = vm.group(2).lower()
+            what = "short" if w.startswith("short") else ("reel" if w.startswith("reel") else "story")
+            reply = f"Going to the {'previous' if direction < 0 else 'next'} {what}."
+            print_say(reply)
+            speak(reply)
+            return True
 
         # --- Media + browser controls for the current tab/window ---
         MEDIA_KEYS = {

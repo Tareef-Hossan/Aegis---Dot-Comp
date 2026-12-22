@@ -5,7 +5,7 @@
 default = "ollama"
 
 [intelligence]
-default_model = "qwen3.5:9b"
+default_model = "qwen3.5:2b"
 # default_model = "qwen3.5:35b"    # Better for complex tasks
 
 [agent]
