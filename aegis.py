@@ -215,6 +215,14 @@ DEVIN = r"D:\Devin\Devin.exe"
 BLUESTACKS = r"C:\Program Files\BlueStacks_nxt\HD-Player.exe"
 WHATSAPP = r"explorer.exe shell:AppsFolder\5319275A.WhatsAppDesktop_cv1g1gvanyjgm!App"
 
+def _find_claude_exe() -> str:
+    """Claude desktop is an MSIX app — exe path contains a version number that
+    changes on update, so resolve it dynamically."""
+    import glob
+    hits = sorted(glob.glob(r"C:\Program Files\WindowsApps\Claude_*\app\claude.exe"))
+    return hits[-1] if hits else r"explorer.exe shell:AppsFolder\Claude_pzs8sxrjxfjjc!Claude"
+
+
 FAST_APPS = {
     "notepad": "notepad",
     "calculator": "calc", "calc": "calc",
@@ -233,7 +241,7 @@ FAST_APPS = {
     "edge": r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
     "spotify": "spotify:",
     "zoom": "zoommtg:",
-    "claude": r"explorer.exe shell:AppsFolder\Claude_pzs8sxrjxfjjc!Claude",
+    "claude": _find_claude_exe(),
     "utorrent": r"C:\Users\HS\AppData\Roaming\uTorrent\uTorrent.exe",
     "winrar": r"C:\Program Files\WinRAR\WinRAR.exe",
     "malwarebytes": r"C:\Program Files\Malwarebytes\Anti-Malware\Malwarebytes.exe",
@@ -300,6 +308,15 @@ SEARCH_URLS = {
     "etsy": "https://www.etsy.com/search?q={q}",
     "aliexpress": "https://www.aliexpress.com/wholesale?SearchText={q}",
     "shein": "https://www.shein.com/pdsearch/{q}/",
+}
+
+PROMPT_TARGETS = {
+    "claude": ("app", FAST_APPS["claude"]),
+    "devin": ("app", DEVIN),
+    "chatgpt": ("web", "https://chatgpt.com"),
+    "gemini": ("web", "https://gemini.google.com/app"),
+    "copilot": ("web", "https://copilot.microsoft.com"),
+    "perplexity": ("web", "https://www.perplexity.ai"),
 }
 
 STOP_PHRASES = (
@@ -2866,7 +2883,9 @@ def main() -> None:
                     break
             if url_tpl:
                 from urllib.parse import quote
-                say(f"Searching {site} for {query}.")
+                reply = f"Searching {site} for {query}."
+                print_say(reply)
+                speak(reply)
                 _open_url(url_tpl.format(q=quote(query)))
                 return True
             app_target = FAST_APPS.get(site)
@@ -2876,12 +2895,16 @@ def main() -> None:
                         app_target = target
                         break
             if app_target:
-                say(f"Opening {site} and searching for {query}.")
+                reply = f"Opening {site} and searching for {query}."
+                print_say(reply)
+                speak(reply)
                 launch(app_target)
                 time.sleep(3.5)
                 _paste_text(query, delay=4.0, press_enter=True)
                 return True
-            say(f"I don't know how to search inside {site}.")
+            reply = f"I don't know how to search inside {site}."
+            print_say(reply)
+            speak(reply)
             return True
 
         # --- Recall last search results ---
@@ -2911,6 +2934,28 @@ def main() -> None:
                 reply = "Opening that link."
                 print_say(reply)
                 speak(reply)
+                return True
+
+        # --- Voice prompts to AI apps/sites: "ask claude X", "tell chatgpt X" ---
+        pm = re.match(
+            r"^(?:please\s+)?(?:ask|tell|prompt|say to|message|give a prompt to|type to)\s+"
+            r"(claude|chatgpt|chat gpt|gemini|devin|copilot|perplexity)\s+(.+?)\s*$", t)
+        if pm:
+            who, prompt = pm.group(1).lower(), pm.group(2).strip()
+            if who == "chat gpt":
+                who = "chatgpt"
+            target = PROMPT_TARGETS.get(who)
+            if target:
+                kind, loc = target
+                reply = f"Sending that to {who}."
+                print_say(reply)
+                speak(reply)
+                if kind == "web":
+                    _open_url(loc)
+                    _paste_text(prompt, delay=6.0, press_enter=True)
+                else:
+                    launch(loc)
+                    _paste_text(prompt, delay=8.0, press_enter=True)
                 return True
 
         # --- Scroll / Shorts-Reels navigation (mouse wheel at cursor) ---
@@ -3297,7 +3342,7 @@ def main() -> None:
                 speak(reply)
                 return True
             for site, url in FAST_SITES.items():
-                if target == site or target.startswith(site + " ") or site in target:
+                if target == site or target.startswith(site + " ") or f" {site} " in f" {target} ":
                     launch(url)
                     reply = f"Opening {site}."
                     print_say(reply)
@@ -3306,7 +3351,7 @@ def main() -> None:
             key = target if target in FAST_APPS else None
             if key is None:
                 for app in sorted(FAST_APPS, key=len, reverse=True):
-                    if target == app or target.startswith(app + " ") or app in target:
+                    if target == app or target.startswith(app + " ") or f" {app} " in f" {target} ":
                         key = app
                         break
             if key:
