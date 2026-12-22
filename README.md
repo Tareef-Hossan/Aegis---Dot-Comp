@@ -1,6 +1,6 @@
 # Aegis
 
-A fully-local, push-to-talk voice assistant for Windows. No cloud — speech-to-text
+A fully-local, push-to-talk voice agent for Windows. No cloud — speech-to-text
 (faster-whisper), text-to-speech (Kokoro), and the agent brain (local Ollama model)
 all run on your PC.
 
@@ -58,7 +58,7 @@ Hold **Ctrl+Insert** and speak. `show-log.cmd` tails the log.
 
 | Path | Purpose |
 |---|---|
-| `aegis.py` | the assistant (STT, commands, TTS, agent) |
+| `aegis.py` | the agent (STT, commands, TTS, agent) |
 | `aegis-daemon.py` | watchdog — auto-restarts aegis.py |
 | `aegis_core/` | agent engine package |
 | `config.toml` | model, voice, agent settings |

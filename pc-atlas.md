@@ -5,7 +5,7 @@ Windows PC, user profile: `C:\Users\HS`. Commands run in `cmd.exe`.
 ## Drives
 - `C:` — system drive, user profile `C:\Users\HS`
 - `D:` — apps/games (Cursor `D:\cursor`, Devin `D:\Devin`, Steam client `D:\DeliveryOptimization\New folder\steam.exe`, Kingsoft `D:\Kingsoft`)
-- `G:` — bulk storage: Aegis app folder, Ollama `G:\ollama`, models `G:\Ollama\models` (also `G:\ollama\models`), Steam library `G:\SteamLibrary`, Node.js `G:\nodejs`, VS Build Tools `G:\VSBuildTools`, uv/python `G:\uv`
+- `G:` — bulk storage: OpenJarvis `G:\OpenJarvis-app`, Ollama `G:\ollama`, models `G:\Ollama\models` (also `G:\ollama\models`), Steam library `G:\SteamLibrary`, Node.js `G:\nodejs`, VS Build Tools `G:\VSBuildTools`, uv/python `G:\uv`
 
 ## Browsers & communication
 - Opera: `C:\Users\HS\AppData\Local\Programs\Opera\opera.exe`
@@ -24,7 +24,7 @@ Windows PC, user profile: `C:\Users\HS`. Commands run in `cmd.exe`.
 - Git: `C:\Program Files\Git\cmd\git.exe`
 - Python: `G:\uv\python` (3.13), `C:\Users\HS\AppData\Local\Python\pythoncore-3.14-64`
 - VS Build Tools 2022: `G:\VSBuildTools`
-- Aegis: the Aegis folder (this repo checkout)
+- OpenJarvis: `G:\OpenJarvis-app` (venv python: `G:\OpenJarvis-app\src\.venv\Scripts\python.exe`, CLI: `G:\OpenJarvis-app\bin\jarvis.cmd`, GUI: `G:\OpenJarvis-app\bin\aegis-gui.cmd`)
 - Node.js 22: `G:\nodejs`
 - Ollama: `G:\ollama\app\ollama.exe` (models on G:)
 
@@ -52,11 +52,11 @@ Windows PC, user profile: `C:\Users\HS`. Commands run in `cmd.exe`.
 - Notepad `notepad`, Calculator `calc`, Paint `mspaint`, File Explorer `explorer`, Command Prompt `cmd`, PowerShell `powershell`, Snipping Tool `snippingtool`, Task Manager `taskmgr`, Settings `ms-settings:`, Control Panel `control`
 
 ## Aegis internals
-- Special Wordlist (voice vocabulary — names, software, slang): `special-wordlist.txt` in the Aegis folder — plain text, one entry per line, edit freely
-- Aegis log: `aegis.log` in the Aegis folder
-- Aegis script: `aegis.py` in the Aegis folder
+- Special Wordlist (voice vocabulary — names, software, slang): `G:\OpenJarvis-app\special-wordlist.txt` — plain text, one entry per line, edit freely
+- Aegis log: `G:\OpenJarvis-app\aegis.log`
+- Aegis script: `G:\OpenJarvis-app\aegis.py`
 
 ## User folders
 - Desktop `C:\Users\HS\Desktop`, Documents `C:\Users\HS\Documents`, Downloads `C:\Users\HS\Downloads`, Pictures `C:\Users\HS\Pictures`, Videos `C:\Users\HS\Videos`, Music `C:\Users\HS\Music`
 
-- Aegis memory file: aegis-memory.txt in the Aegis folder (facts the user asked Aegis to remember)
+- Aegis memory file: G:\OpenJarvis-app\aegis-memory.txt (facts the user asked Aegis to remember)

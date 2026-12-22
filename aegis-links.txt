@@ -1,0 +1,5 @@
+﻿# Aegis links - one per line:  name = https://address
+Super Natural = https://cineby.rocks/tv/1622
+Messenger = https://www.facebook.com/messages/t
+Linux Codes = https://docs.google.com/spreadsheets/d/1DuLjMN3k4z1wDVndU0j8xoThinmWNfJXrfowWPIY5DI/edit?gid=0#gid=0
+Marks Entry = https://ems.dmrc.edu.bd/teacher/index.php?page=dashboard

@@ -1,0 +1,2 @@
+# Aegis auto rules - action|app keyword per line
+# Example: allow|devin

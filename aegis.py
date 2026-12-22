@@ -3,8 +3,8 @@
 Hold Ctrl+Insert to talk, release to send. Aegis transcribes, acts with
 full PC permissions via the Aegis agent, and replies by voice.
 
-Run:  pythonw G:\\Aegis-app\\aegis.py   (autostarted at login)
-Logs: G:\\Aegis-app\\aegis.log
+Run:  pythonw G:\\Aegis\\aegis.py   (autostarted at login)
+Logs: G:\\Aegis\\aegis.log
 Stop: say "stop" / "go to sleep", or end the pythonw process.
 """
 
@@ -24,6 +24,8 @@ import time
 import urllib.parse
 import wave
 from datetime import datetime
+
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
 os.environ.setdefault("AEGIS_HOME", BASE_DIR)
 
@@ -56,8 +58,6 @@ _relaunch_hidden()
 import numpy as np
 import soundfile as sf
 import sounddevice as sd
-
-BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
 # Always log to file; also mirror to console when one exists (pythonw has a
 # bogus stdout handle, so writes are guarded).
@@ -132,6 +132,26 @@ def combo(mods: list, key: int) -> None:
 
 
 VK_SHIFT = 0x10
+
+
+def _paste_text(text_to_type: str, delay: float = 3.0, press_enter: bool = False) -> None:
+    """Paste text into whatever window is focused, then optionally Enter."""
+    def _p() -> None:
+        time.sleep(delay)
+        try:
+            subprocess.run(
+                ["powershell", "-NoProfile", "-Command", "$input | Set-Clipboard"],
+                input=text_to_type, text=True, capture_output=True,
+                creationflags=CREATE_NO_WINDOW, timeout=15,
+            )
+            time.sleep(0.4)
+            combo([0x11], 0x56)  # Ctrl+V
+            if press_enter:
+                time.sleep(0.3)
+                tap_key(0x0D)  # Enter
+        except Exception as exc:
+            print(f"[paste error] {exc}", flush=True)
+    threading.Thread(target=_p, daemon=True).start()
 
 
 def gui_hotkey_down() -> bool:
@@ -211,8 +231,9 @@ FAST_APPS = {
     "bluestacks": BLUESTACKS,
     "chrome": r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
     "edge": r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
-    "spotify": r"C:\Users\HS\AppData\Roaming\Spotify\Spotify.exe",
-    "zoom": r"C:\Users\HS\AppData\Roaming\Zoom\bin\Zoom.exe",
+    "spotify": "spotify:",
+    "zoom": "zoommtg:",
+    "claude": r"explorer.exe shell:AppsFolder\Claude_pzs8sxrjxfjjc!Claude",
     "utorrent": r"C:\Users\HS\AppData\Roaming\uTorrent\uTorrent.exe",
     "winrar": r"C:\Program Files\WinRAR\WinRAR.exe",
     "malwarebytes": r"C:\Program Files\Malwarebytes\Anti-Malware\Malwarebytes.exe",
@@ -220,11 +241,11 @@ FAST_APPS = {
     "snipping tool": "snippingtool",
     "settings": "ms-settings:",
     "control panel": "control",
-    "special wordlist": f'notepad "{WORDLIST_PATH}"',
-    "special word list": f'notepad "{WORDLIST_PATH}"',
-    "wordlist": f'notepad "{WORDLIST_PATH}"',
-    "word list": f'notepad "{WORDLIST_PATH}"',
-    "dictionary": f'notepad "{WORDLIST_PATH}"',
+    "special wordlist": 'notepad "' + WORDLIST_PATH + '"',
+    "special word list": 'notepad "' + WORDLIST_PATH + '"',
+    "wordlist": 'notepad "' + WORDLIST_PATH + '"',
+    "word list": 'notepad "' + WORDLIST_PATH + '"',
+    "dictionary": 'notepad "' + WORDLIST_PATH + '"',
 }
 
 FAST_SITES = {
@@ -232,19 +253,53 @@ FAST_SITES = {
     "google": "https://www.google.com",
     "gmail": "https://mail.google.com",
     "chatgpt": "https://chatgpt.com",
-    "claude": "https://claude.ai",
     "facebook": "https://www.facebook.com",
     "instagram": "https://www.instagram.com",
     "twitter": "https://x.com", "x": "https://x.com",
     "reddit": "https://www.reddit.com",
     "netflix": "https://www.netflix.com",
-    "spotify": "https://open.spotify.com",
+    "spotify web": "https://open.spotify.com",
+    "claude web": "https://claude.ai",
     "maps": "https://maps.google.com",
     "whatsapp web": "https://web.whatsapp.com",
     "github": "https://github.com",
     "stack overflow": "https://stackoverflow.com",
     "linkedin": "https://www.linkedin.com",
     "tiktok": "https://www.tiktok.com",
+}
+
+SEARCH_URLS = {
+    "google": "https://www.google.com/search?q={q}",
+    "youtube": "https://www.youtube.com/results?search_query={q}",
+    "amazon": "https://www.amazon.com/s?k={q}",
+    "ebay": "https://www.ebay.com/sch/i.html?_nkw={q}",
+    "wikipedia": "https://en.wikipedia.org/wiki/Special:Search?search={q}",
+    "wiki": "https://en.wikipedia.org/wiki/Special:Search?search={q}",
+    "reddit": "https://www.reddit.com/search/?q={q}",
+    "pinterest": "https://www.pinterest.com/search/pins/?q={q}",
+    "imdb": "https://www.imdb.com/find/?q={q}",
+    "maps": "https://www.google.com/maps/search/{q}",
+    "google maps": "https://www.google.com/maps/search/{q}",
+    "linkedin": "https://www.linkedin.com/search/results/all/?keywords={q}",
+    "twitter": "https://x.com/search?q={q}",
+    "x": "https://x.com/search?q={q}",
+    "tiktok": "https://www.tiktok.com/search?q={q}",
+    "facebook": "https://www.facebook.com/search/top?q={q}",
+    "instagram": "https://www.instagram.com/web/search/topsearch/?q={q}",
+    "twitch": "https://www.twitch.tv/search?term={q}",
+    "github": "https://github.com/search?q={q}",
+    "stack overflow": "https://stackoverflow.com/search?q={q}",
+    "chatgpt": "https://chatgpt.com/?q={q}",
+    "claude web": "https://claude.ai/new?q={q}",
+    "claude": "https://claude.ai/new?q={q}",
+    "netflix": "https://www.netflix.com/search?q={q}",
+    "spotify web": "https://open.spotify.com/search/{q}",
+    "goodreads": "https://www.goodreads.com/search?q={q}",
+    "quora": "https://www.quora.com/search?q={q}",
+    "medium": "https://medium.com/search?q={q}",
+    "etsy": "https://www.etsy.com/search?q={q}",
+    "aliexpress": "https://www.aliexpress.com/wholesale?SearchText={q}",
+    "shein": "https://www.shein.com/pdsearch/{q}/",
 }
 
 STOP_PHRASES = (
@@ -399,6 +454,66 @@ def _contact_find(name: str):
     return None
 
 
+# ---------------- Named links ----------------
+LINKS_PATH = os.path.join(BASE_DIR, r"aegis-links.txt")
+
+
+def _links_load() -> list:
+    """[(name, url)] from 'name = https://...' lines."""
+    out = []
+    try:
+        with open(LINKS_PATH, encoding="utf-8") as f:
+            for ln in f:
+                ln = ln.strip()
+                if not ln or ln.startswith("#"):
+                    continue
+                m = re.match(r"^(.+?)(?:=|:)\s*(https?://\S+|www\.\S+)\s*$", ln)
+                if m:
+                    out.append((m.group(1).strip(), m.group(2).strip()))
+    except OSError:
+        pass
+    return out
+
+
+def _links_save(entries: list) -> None:
+    with open(LINKS_PATH, "w", encoding="utf-8") as f:
+        f.write("# Aegis links — one per line:  name = https://address\n")
+        for name, url in entries:
+            f.write(f"{name} = {url}\n")
+
+
+def _link_find(name: str):
+    """Exact then fuzzy match. Returns (name, url) or None."""
+    entries = _links_load()
+    low = name.strip().lower().strip(".")
+    for n, u in entries:
+        if n.lower() == low:
+            return n, u
+    for n, u in entries:
+        if low in n.lower() or n.lower() in low:
+            return n, u
+    return None
+
+
+def _norm_spoken_url(raw: str) -> str:
+    """Turn 'https colon slash slash x dot com' into 'https://x.com'."""
+    u = " " + raw.strip().lower() + " "
+    u = u.replace(" colon slash slash ", "://")
+    u = u.replace(" colon slash ", ":/")
+    u = u.replace(" colon ", ":")
+    u = u.replace(" slash slash ", "//")
+    u = u.replace(" slash ", "/")
+    u = u.replace(" dot ", ".")
+    u = u.replace(" dash ", "-").replace(" underscore ", "_")
+    u = u.replace(" ", "")
+    u = u.replace("http//", "http://").replace("https//", "https://")
+    if u.startswith("www."):
+        u = "http://" + u
+    if not re.match(r"^https?://", u):
+        u = "https://" + u
+    return u
+
+
 def _whatsapp_call(number: str) -> str:
     """Open the WhatsApp chat for a number. WhatsApp has no click-to-call
     API, so this opens the chat — the user taps the call button.
@@ -480,6 +595,24 @@ def _gx_launch(profile_id: str, url: str | None = None) -> bool:
         args.append(url)
     try:
         subprocess.Popen(args, creationflags=CREATE_NO_WINDOW)
+        return True
+    except OSError:
+        return False
+
+
+def _open_url(url: str) -> bool:
+    """Open a web URL in the Opera GX 'tareef' station — the default
+    browser for everything Aegis opens. Falls back to os.startfile."""
+    try:
+        gx = _gx_profiles()
+        pid = gx.get("tareef") or next(
+            (v for k, v in gx.items() if "tareef" in k), None)
+        if pid and _gx_launch(pid, url):
+            return True
+    except Exception:
+        pass
+    try:
+        os.startfile(url)
         return True
     except OSError:
         return False
@@ -627,6 +760,92 @@ def _ask_credentials(site: str, user: str = "", pw: str = ""):
 
     threading.Thread(target=_ui, daemon=True).start()
     return q.get()
+
+
+def _contacts_gui() -> None:
+    """Modeless contacts manager popup — add/edit/remove saved contacts."""
+    def _ui() -> None:
+        try:
+            import tkinter as tk
+        except Exception as exc:
+            print(f"[tkinter error] {exc}", flush=True)
+            return
+        try:
+            root = tk.Tk()
+            root.title("Aegis — Contacts")
+            root.attributes("-topmost", True)
+            root.geometry("480x400")
+
+            lb = tk.Listbox(root, font=("Segoe UI", 10))
+            lb.pack(fill="both", expand=True, padx=10, pady=(10, 4))
+
+            def refresh() -> None:
+                lb.delete(0, "end")
+                for n, num in _contacts_load():
+                    lb.insert("end", f"{n}  —  {num}")
+
+            def selected():
+                sel = lb.curselection()
+                entries = _contacts_load()
+                return entries[sel[0]] if sel and sel[0] < len(entries) else (None, None)
+
+            def on_select(_e=None) -> None:
+                n, num = selected()
+                if n is None:
+                    return
+                en_name.delete(0, "end")
+                en_name.insert(0, n)
+                en_num.delete(0, "end")
+                en_num.insert(0, num)
+
+            def save_contact() -> None:
+                name = en_name.get().strip()
+                num = re.sub(r"[^\d+]", "", en_num.get())
+                if not name or len(re.sub(r"\D", "", num)) < 6:
+                    return
+                entries = [(x, y) for x, y in _contacts_load()
+                           if x.lower() != name.lower()]
+                entries.append((name, num))
+                _contacts_save(entries)
+                refresh()
+
+            def remove_contact() -> None:
+                n, _ = selected()
+                if n is None:
+                    return
+                _contacts_save([(x, y) for x, y in _contacts_load()
+                                if x.lower() != n.lower()])
+                refresh()
+                en_name.delete(0, "end")
+                en_num.delete(0, "end")
+
+            frm = tk.Frame(root)
+            frm.pack(fill="x", padx=10, pady=4)
+            tk.Label(frm, text="Name").grid(row=0, column=0, sticky="w")
+            en_name = tk.Entry(frm, width=22, font=("Segoe UI", 10))
+            en_name.grid(row=0, column=1, padx=4)
+            tk.Label(frm, text="Number").grid(row=0, column=2, sticky="w")
+            en_num = tk.Entry(frm, width=18, font=("Segoe UI", 10))
+            en_num.grid(row=0, column=3, padx=4)
+
+            bf = tk.Frame(root)
+            bf.pack(pady=8)
+            tk.Button(bf, text="Add / Update", width=12,
+                      command=save_contact).pack(side="left", padx=4)
+            tk.Button(bf, text="Remove", width=10,
+                      command=remove_contact).pack(side="left", padx=4)
+            tk.Button(bf, text="Done", width=10,
+                      command=root.destroy).pack(side="left", padx=4)
+
+            lb.bind("<<ListboxSelect>>", on_select)
+            en_name.bind("<Return>", lambda _e: save_contact())
+            en_num.bind("<Return>", lambda _e: save_contact())
+            refresh()
+            root.mainloop()
+        except Exception as exc:
+            print(f"[contacts gui error] {exc}", flush=True)
+
+    threading.Thread(target=_ui, daemon=True).start()
 
 
 def _set_clipboard(text: str) -> None:
@@ -871,7 +1090,7 @@ def _whatsapp_message(number: str, message: str) -> str:
         os.startfile(f"whatsapp://send?phone={digits}")
     except Exception:
         try:
-            os.startfile(f"https://wa.me/{digits}")
+            _open_url(f"https://wa.me/{digits}")
         except Exception:
             return "fail"
 
@@ -1210,6 +1429,173 @@ def screen_text() -> str:
         return ""
 
 
+# ---------------- Auto-allow rules (e.g. always allow Devin prompts) ----------------
+AUTORULES_PATH = os.path.join(BASE_DIR, r"aegis-autorules.txt")
+
+
+def _autorules_load() -> list:
+    """[(action, keyword)] from 'action|keyword' lines."""
+    out = []
+    try:
+        with open(AUTORULES_PATH, encoding="utf-8") as f:
+            for ln in f:
+                ln = ln.strip()
+                if ln and not ln.startswith("#") and "|" in ln:
+                    a, k = ln.split("|", 1)
+                    if a.strip() and k.strip():
+                        out.append((a.strip().lower(), k.strip().lower()))
+    except OSError:
+        pass
+    return out
+
+
+def _autorules_save(rules: list) -> None:
+    with open(AUTORULES_PATH, "w", encoding="utf-8") as f:
+        f.write("# Aegis auto rules — action|app keyword per line\n")
+        for a, k in rules:
+            f.write(f"{a}|{k}\n")
+
+
+def _click(x: int, y: int) -> None:
+    u = ctypes.windll.user32
+    u.SetCursorPos(int(x), int(y))
+    time.sleep(0.05)
+    u.mouse_event(0x0002, 0, 0, 0, 0)  # left down
+    time.sleep(0.05)
+    u.mouse_event(0x0004, 0, 0, 0, 0)  # left up
+
+
+_ALLOW_RE = re.compile(
+    r"always allow|allow (?:for )?(?:this|the )?(?:session|once|always)|"
+    r"allow|approve|permit", re.I)
+_ALLOW_PRIORITY = ["always allow", "allow for", "allow", "approve", "permit"]
+
+
+def _autoallow_scan() -> bool:
+    """Screenshot + OCR; click the best 'allow' button found.
+    Returns True if something was clicked."""
+    global _OCR_ENGINE
+    try:
+        from PIL import ImageGrab
+        import numpy as np
+        from rapidocr_onnxruntime import RapidOCR
+
+        img = ImageGrab.grab()
+        w, _h = img.size
+        scale = min(1.0, 1600 / w)
+        if scale < 1.0:
+            img = img.resize((int(w * scale), int(img.size[1] * scale)))
+        if _OCR_ENGINE is None:
+            _OCR_ENGINE = RapidOCR()
+        result, _ = _OCR_ENGINE(np.array(img))
+        if not result:
+            return False
+        hits = []
+        for box, text, _score in result:
+            t = (text or "").strip()
+            if not t or len(t) > 40 or not _ALLOW_RE.search(t):
+                continue
+            cx = sum(p[0] for p in box) / 4 / scale
+            cy = sum(p[1] for p in box) / 4 / scale
+            hits.append((t.lower(), cx, cy))
+        if not hits:
+            return False
+        def _rank(h):
+            txt = h[0]
+            for i, pat in enumerate(_ALLOW_PRIORITY):
+                if pat in txt:
+                    return i
+            return len(_ALLOW_PRIORITY)
+        hits.sort(key=_rank)
+        _click(hits[0][1], hits[0][2])
+        print(f"[autoallow] clicked '{hits[0][0]}'", flush=True)
+        return True
+    except Exception as exc:
+        print(f"[autoallow error] {exc}", flush=True)
+        return False
+
+
+def _ocr_find(query: str):
+    """Screenshot + OCR; return (x, y, matched_text) screen coords or None."""
+    global _OCR_ENGINE
+    try:
+        from PIL import ImageGrab
+        import numpy as np
+        from rapidocr_onnxruntime import RapidOCR
+
+        img = ImageGrab.grab()
+        w, _h = img.size
+        scale = min(1.0, 1600 / w)
+        if scale < 1.0:
+            img = img.resize((int(w * scale), int(img.size[1] * scale)))
+        if _OCR_ENGINE is None:
+            _OCR_ENGINE = RapidOCR()
+        result, _ = _OCR_ENGINE(np.array(img))
+        if not result:
+            return None
+        q = query.lower().strip()
+        qwords = [w2 for w2 in q.split() if len(w2) > 2]
+        best, best_score = None, 0
+        for box, text, _score in result:
+            tl = (text or "").strip().lower()
+            if not tl:
+                continue
+            if q in tl:
+                s = 100 + len(q)
+            elif qwords and all(w in tl for w in qwords):
+                s = 60 + len(qwords)
+            elif qwords and any(w in tl for w in qwords):
+                s = 15
+            else:
+                continue
+            cx = sum(p[0] for p in box) / 4 / scale
+            cy = sum(p[1] for p in box) / 4 / scale
+            if s > best_score:
+                best_score, best = s, (cx, cy, text.strip())
+        return best
+    except Exception as exc:
+        print(f"[ocr find error] {exc}", flush=True)
+        return None
+
+
+def _screen_pos_desc(x: float, y: float) -> str:
+    u = ctypes.windll.user32
+    sw, sh = u.GetSystemMetrics(0), u.GetSystemMetrics(1)
+    v = "top" if y < sh * 0.33 else ("bottom" if y > sh * 0.66 else "middle")
+    h = "left" if x < sw * 0.33 else ("right" if x > sw * 0.66 else "center")
+    return f"{v} {h}" if h != "center" else v
+
+
+def _autoallow_loop() -> None:
+    """Background watcher: when the foreground window title matches an
+    auto-rule keyword, OCR the screen and click allow/approve buttons."""
+    last_scan = 0.0
+    cooldown = {}  # keyword -> last click time
+    while True:
+        try:
+            rules = _autorules_load()
+        except Exception:
+            rules = []
+        if not rules:
+            time.sleep(5.0)
+            continue
+        try:
+            title = _fg_title().lower()
+        except Exception:
+            title = ""
+        matched = [k for _a, k in rules if k in title]
+        now = time.time()
+        if matched and now - last_scan > 3.0:
+            last_scan = now
+            for kw in matched:
+                if now - cooldown.get(kw, 0) < 20.0:
+                    continue
+                if _autoallow_scan():
+                    cooldown[kw] = now
+                    break
+        time.sleep(2.0)
+
+
 # ---------------- Chess vs Stockfish ----------------
 CHESS_EXE = os.path.join(BASE_DIR, r"stockfish\stockfish\stockfish-windows-x86-64-universal.exe")
 CHESS_FEN_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "aegis-chess.txt")
@@ -1457,7 +1843,7 @@ def _chess_handle(t: str):
         and re.search(r"\b(open|launch|go to|visit|website|site|dot com|online|browser)\b", t)
     ):
         lichess = "lichess" in t
-        os.startfile("https://lichess.org" if lichess else "https://www.chess.com")
+        _open_url("https://lichess.org" if lichess else "https://www.chess.com")
         return "Opening lichess." if lichess else "Opening chess.com."
 
     if re.search(r"\b(resign|i give up|surrender|stop chess|quit chess|end (the )?chess|i'?m done with chess)\b", t):
@@ -1718,6 +2104,8 @@ def main() -> None:
             data, beam_size=1, vad_filter=True,
             vad_parameters={"threshold": 0.3},
             hotwords=hotwords or None,
+            condition_on_previous_text=False,
+            hallucination_silence_threshold=1.0,
         )
         return " ".join(seg.text for seg in segments).strip()
 
@@ -1752,6 +2140,7 @@ def main() -> None:
             time.sleep(0.03)
 
     threading.Thread(target=_hotkey_listener, daemon=True).start()
+    threading.Thread(target=_autoallow_loop, daemon=True).start()
 
     def speak(text: str) -> None:
         with _speak_lock:
@@ -1852,8 +2241,13 @@ def main() -> None:
     def launch(target: str) -> bool:
         """Start an app or URL. Returns True if a command was attempted."""
         try:
-            if target.startswith("http") or ("." in target and " " not in target):
-                os.startfile(target)
+            tl = target.lower()
+            is_url = tl.startswith(("http://", "https://", "www.")) or (
+                ":" not in target and "\\" not in target and "/" not in target
+                and re.match(r"^[\w-]+(\.[\w-]+)+$", target) is not None
+            )
+            if is_url:
+                _open_url(target)
             elif target in FAST_APPS:
                 subprocess.Popen(
                     ["cmd", "/c", "start", "", FAST_APPS[target]],
@@ -1899,6 +2293,31 @@ def main() -> None:
         ):
             open_text_input()
             reply = "Type your command and press Enter."
+            print_say(reply)
+            speak(reply)
+            return True
+
+        # --- Find / click something visible on screen (OCR locate) ---
+        fm = re.match(r"^(?:please\s+)?(?:find|locate|where(?:'s| is)|show me)\s+(.+?)\s+(?:on|in)\s+(?:my\s+|the\s+)?(?:screen|display|monitor|page|window)\s*$", t)
+        if fm:
+            needle = fm.group(1).strip()
+            hit = _ocr_find(needle)
+            if hit:
+                reply = f"I found '{hit[2]}' — it's in the {_screen_pos_desc(hit[0], hit[1])} of your screen."
+            else:
+                reply = f"I can't find '{needle}' on your screen right now."
+            print_say(reply)
+            speak(reply)
+            return True
+        cm = re.match(r"^(?:please\s+)?click\s+(?:on\s+)?(.+?)\s+(?:on|in)\s+(?:my\s+|the\s+)?(?:screen|display|monitor|page|window)\s*$", t)
+        if cm:
+            needle = cm.group(1).strip()
+            hit = _ocr_find(needle)
+            if hit:
+                _click(hit[0], hit[1])
+                reply = f"Clicked '{hit[2]}'."
+            else:
+                reply = f"I can't find '{needle}' on your screen right now."
             print_say(reply)
             speak(reply)
             return True
@@ -2057,13 +2476,21 @@ def main() -> None:
             return True
 
         rest = None
-        m = re.match(r"^(?:please\s+)?(?:add|ad|head|had|save|create|new|register|insert)\s+(?:a\s+|my\s+|the\s+)?contact\s+(.+)$", t)
+        m = re.match(r"^(?:please\s+)?(?:add|ad|head|had|at|save|create|new|register|insert)\s+(?:a\s+|my\s+|the\s+)?contacts?\s+(.+)$", t)
         if m:
             rest = m.group(1)
         else:
             m2 = re.match(r"^(?:please\s+)?my\s+(.+?)\s+(?:number|phone|contact)\s+is\s+(.+)$", t)
             if m2:
                 rest = f"{m2.group(1)} = {m2.group(2)}"
+            else:
+                m3 = re.match(r"^(?:please\s+)?(?:add|ad|head|had|at|save|create|new|register|insert)\s+(.+?)\s+in\s+contacts?\s+(.+)$", t)
+                if m3:
+                    rest = f"{m3.group(1)} {m3.group(2)}"
+                else:
+                    m4 = re.match(r"^(?:please\s+)?(?:add|ad|head|had|at|save|create|new|register|insert)\s+([+\d][\d\s\-()]{6,}?)\s+as\s+(.+?)\s*(?:in\s+contacts?|to\s+(?:my\s+)?contacts?|as\s+(?:a\s+)?contact)?\s*$", t)
+                    if m4:
+                        rest = f"{m4.group(2).strip()} = {re.sub(r'[^\d+]', '', m4.group(1))}"
         if rest is not None:
             nm = re.search(r"(.+?)\s*(?:=|:|as|with|number|phone)?\s*([+\d][\d\s\-()]{5,})\s*$", rest)
             if nm:
@@ -2090,7 +2517,7 @@ def main() -> None:
             print_say(reply)
             speak(reply)
             return True
-        m = re.match(r"^(?:please\s+)?(?:remove|delete|forget)\s+(?:the\s+|my\s+)?contact\s+(.+?)\s*$", t) or \
+        m = re.match(r"^(?:please\s+)?(?:remove|delete|forget)\s+(?:the\s+|my\s+)?contacts?\s+(.+?)\s*$", t) or \
             re.match(r"^(?:please\s+)?(?:remove|delete|forget)\s+(.+?)\s+from\s+(?:my\s+|the\s+)?contacts?\s*$", t)
         if m:
             who = m.group(1).strip()
@@ -2116,11 +2543,8 @@ def main() -> None:
             return True
 
         if re.search(r"\bopen\b", t) and re.search(r"\bcontacts?\b", t):
-            try:
-                os.startfile(CONTACTS_PATH)
-                reply = "Opening your contacts."
-            except OSError:
-                reply = "I couldn't open the contacts file."
+            _contacts_gui()
+            reply = "Opened your contacts manager — add names and numbers there."
             print_say(reply)
             speak(reply)
             return True
@@ -2176,6 +2600,52 @@ def main() -> None:
         if re.fullmatch(r"(?:please\s+)?(?:(?:is\s+)?bluetooth\s+(?:on|off|status)|(?:turn|switch|set)\s+(?:on\s+|off\s+)?bluetooth(?:\s+(?:on|off))?|(?:turn|switch)\s+(?:on|off)\s+bluetooth|(?:enable|disable)\s+bluetooth)", t):
             os.startfile("ms-settings:bluetooth")
             reply = "I opened Bluetooth settings — Windows doesn't let me toggle it directly."
+            print_say(reply)
+            speak(reply)
+            return True
+
+        # --- Auto-allow rules: "auto allow devin", "stop auto allowing devin" ---
+        m = re.match(
+            r"^(?:please\s+)?(?:stop|disable|remove|turn\s+off|delete|no\s+more)\s+"
+            r"(?:the\s+|my\s+)?(?:auto[\s-]?|always[\s-]?)*"
+            r"(?:allow\w*|approve\w*|accept\w*)(?:\s+permissions?)?"
+            r"(?:\s+(?:in|for|on|of|from|to)\s+|\s+)?(.+?)\s*$",
+            t,
+        )
+        if m:
+            kw = m.group(1).strip().strip(".")
+            rules = _autorules_load()
+            kept = [(a, k) for a, k in rules if k != kw]
+            if len(kept) != len(rules):
+                _autorules_save(kept)
+                reply = f"Stopped auto-allowing {kw}."
+            else:
+                reply = f"I don't have an auto-allow rule for {kw}."
+            print_say(reply)
+            speak(reply)
+            return True
+        m = re.match(
+            r"^(?:please\s+)?(?:(?:auto|always|just)\s+|auto[\s-]|always[\s-])*"
+            r"(?:allow|approve|accept|allowing|approving|accepting)"
+            r"(?:\s+permissions?|\s+permission\s+prompts?)?"
+            r"(?:\s+(?:in|for|on|of|to)\s+|\s+)?(.+?)\s*(?:permissions?|prompts?|permission\s+prompts?)?\s*$",
+            t,
+        )
+        if m and re.search(r"\b(auto|always|permission|prompt)\b", t):
+            kw = m.group(1).strip().strip(".")
+            if kw and kw not in ("it", "that", "this", "me", "everything"):
+                rules = _autorules_load()
+                if not any(k == kw for _a, k in rules):
+                    rules.append(("allow", kw))
+                    _autorules_save(rules)
+                reply = f"Got it — I'll always allow {kw} prompts automatically."
+                print_say(reply)
+                speak(reply)
+                return True
+        if re.fullmatch(r"(?:please\s+)?(?:what|list|show|read)\s+(?:are\s+)?(?:my\s+|the\s+)?auto[\s-]?(?:allow|approve|accept)?\s*rules?|auto[\s-]?(?:allow|approve|accept)\s+rules", t):
+            rules = _autorules_load()
+            reply = ("Your auto rules: " + ", ".join(k for _a, k in rules) + "."
+                     if rules else "You have no auto rules yet.")
             print_say(reply)
             speak(reply)
             return True
@@ -2282,9 +2752,26 @@ def main() -> None:
             print_say(reply)
             speak(reply)
             return True
-        m = re.match(r"^(?:please\s+)?(?:use|switch to|change to|set)\s+(?:model\s+)?(?:to\s+)?([\w.:\-]+\s*[\w.:\-]*)$", t)
-        if m and ("model" in t or re.match(r"^use\s+qwen", t)):
-            mdl = m.group(1).strip()
+        m = re.match(r"^(?:please\s+)?(?:use|switch to|change to|set)\s+(?:model\s+)?(?:to\s+)?(.+?)\s*$", t)
+        if m and ("model" in t or re.search(r"\b(?:qwen|llama|mistral|brain|smart|dumb|big|small|9b|2b)\b", t)):
+            mdl = re.sub(r"^(?:the\s+|a\s+)", "", m.group(1).strip().rstrip("."))
+            low = mdl.lower()
+            aliases = {"big": "qwen3.5:9b", "smart": "qwen3.5:9b", "brilliant": "qwen3.5:9b",
+                       "small": "qwen3.5:2b", "fast": "qwen3.5:2b", "dumb": "qwen3.5:2b",
+                       "9b": "qwen3.5:9b", "2b": "qwen3.5:2b", "nine b": "qwen3.5:9b", "two b": "qwen3.5:2b"}
+            mdl = aliases.get(low, mdl)
+            if re.match(r"^[\w.]+\s+\d+b$", mdl):
+                mdl = mdl.replace(" ", ":", 1)
+            try:
+                import json as _json, urllib.request as _ur
+                tags = _json.load(_ur.urlopen("http://localhost:11434/api/tags", timeout=3))
+                names = [mm["name"] for mm in tags.get("models", [])]
+                base = mdl.split(":")[0]
+                hit = next((n for n in names if n == mdl or n.split(":")[0] == base and mdl.split(":")[-1].lower() in n.lower()), None)
+                if hit:
+                    mdl = hit
+            except Exception:
+                pass
             if set_config_value("default_model", f'"{mdl}"'):
                 model = mdl
                 reply = f"Model set to {mdl}. It may need to be downloaded first."
@@ -2332,23 +2819,58 @@ def main() -> None:
                 if pick:
                     chosen, pool = pick
                     _last_results[:] = [(ti, u) for ti, u, _k in pool]
-                    os.startfile(chosen[1])
+                    _open_url(chosen[1])
                     titles = "; ".join(x[0] for x in pool[:3])
                     reply = f"Opening {chosen[0]}. Top results: {titles}."
                 else:
                     fb = yt_search(query)
                     if fb:
                         _last_results[:] = [(t2, u) for t2, u in fb]
-                        os.startfile(fb[0][1])
+                        _open_url(fb[0][1])
                         reply = f"Opening {fb[0][0]}."
                     else:
-                        os.startfile("https://www.youtube.com/results?search_query=" + q)
+                        _open_url("https://www.youtube.com/results?search_query=" + q)
                         reply = f"Searching youtube for {query}."
             else:
-                os.startfile(f"https://www.google.com/search?q={q}")
+                _open_url(f"https://www.google.com/search?q={q}")
                 reply = f"Searching {engine} for {query}."
             print_say(reply)
             speak(reply)
+            return True
+
+        # --- Generic "search X in/on SITE" / "search SITE for X" ---
+        gm = (re.match(r"^search\s+(.+?)\s+(?:in|on|inside|within)\s+([a-z][a-z0-9 &'\-]{0,30}?)\s*$", t)
+              or re.match(r"^search\s+([a-z][a-z0-9 &'\-]{1,30}?)\s+for\s+(.+?)\s*$", t))
+        if gm:
+            a, b = gm.group(1).strip(), gm.group(2).strip()
+            if len(b.split()) <= 3:
+                query, site = a, b
+            else:
+                query, site = b, a
+            site = site.strip(" .")
+            url_tpl = None
+            for key in sorted(SEARCH_URLS, key=len, reverse=True):
+                if site == key or site.startswith(key + " "):
+                    url_tpl = SEARCH_URLS[key]
+                    break
+            if url_tpl:
+                from urllib.parse import quote
+                say(f"Searching {site} for {query}.")
+                _open_url(url_tpl.format(q=quote(query)))
+                return True
+            app_target = FAST_APPS.get(site)
+            if not app_target:
+                for name, target in _START_APPS.items():
+                    if site == name or site in name.split():
+                        app_target = target
+                        break
+            if app_target:
+                say(f"Opening {site} and searching for {query}.")
+                launch(app_target)
+                time.sleep(3.5)
+                _paste_text(query, delay=4.0, press_enter=True)
+                return True
+            say(f"I don't know how to search inside {site}.")
             return True
 
         # --- Recall last search results ---
@@ -2374,7 +2896,7 @@ def main() -> None:
                 url = m.group(1)
                 if url.startswith("www."):
                     url = "http://" + url
-                os.startfile(url)
+                _open_url(url)
                 reply = "Opening that link."
                 print_say(reply)
                 speak(reply)
@@ -2451,7 +2973,7 @@ def main() -> None:
                 elif _cdp_clear_site(domain):
                     done = True
                 elif site_key in LOGOUT_URLS:
-                    os.startfile(LOGOUT_URLS[site_key])
+                    _open_url(LOGOUT_URLS[site_key])
                     done = True
                 if done:
                     where = f" in the {station} station" if station else ""
@@ -2464,7 +2986,7 @@ def main() -> None:
 
         # "log into my instagram [in opera gx sayaan]" / "change my password of X"
         m = re.match(
-            rf"^(?:please\s+)?(?:log\s*in\s*(?:to)?|sign\s*in\s*(?:to)?|log\s+me\s+in\s*(?:to)?)\s+"
+            rf"^(?:please\s+)?(?:log\s*in\s*(?:to)?|sign\s*in\s*(?:to)?|log\s+me\s+in\s*(?:to)?|vlog\s+(?:into|in\s+to|to)|flog\s+(?:into|in\s+to|to))\s+"
             rf"(?:my\s+|the\s+)?(.+?)(?:\s+in\s+(?:opera\s*gx\s+)?({gx_names}))?\s*$",
             t,
         )
@@ -2527,7 +3049,7 @@ def main() -> None:
                     if profile_id:
                         _gx_launch(profile_id, url)
                     else:
-                        os.startfile(url)
+                        _open_url(url)
                     _autofill_login(cred_user, cred_pw, delay=6.0, url=url)
                     where = f" in the {station} station" if station else ""
                     reply = f"Logging into {site_key}{where} — filling in your saved login."
@@ -2566,14 +3088,15 @@ def main() -> None:
                         url = LOGIN_SITES[k]
                         break
                 if url is None:
-                    url = FAST_SITES.get(sp) or (
+                    lk = _link_find(sp)
+                    url = lk[1] if lk else (FAST_SITES.get(sp) or (
                         "https://www.google.com/search?q=" + urllib.parse.quote_plus(sp)
                         if " " not in sp else None
-                    )
+                    ))
             if profile_id and _gx_launch(profile_id, url):
                 reply = f"Opening the {station} station" + (f" with {site_part}." if site_part else ".")
             elif site_part and url:
-                os.startfile(url)
+                _open_url(url)
                 reply = f"Opening {site_part}."
             else:
                 reply = f"Opening Opera GX {station}."
@@ -2597,27 +3120,27 @@ def main() -> None:
                     if pick:
                         chosen, pool = pick
                         _last_results[:] = [(ti, u) for ti, u, _k in pool]
-                        os.startfile(chosen[1])
+                        _open_url(chosen[1])
                         titles = "; ".join(x[0] for x in pool[:3])
                         reply = f"Opening {chosen[0]}. Top results: {titles}."
                     else:
                         fb = yt_search(query)
                         if fb:
                             _last_results[:] = [(t2, u) for t2, u in fb]
-                            os.startfile(fb[0][1])
+                            _open_url(fb[0][1])
                             reply = f"Opening {fb[0][0]}."
                         else:
-                            os.startfile("https://www.youtube.com/results?search_query=" + urllib.parse.quote_plus(query))
+                            _open_url("https://www.youtube.com/results?search_query=" + urllib.parse.quote_plus(query))
                             reply = f"Searching youtube for {query}."
                 else:
-                    os.startfile("https://www.google.com/search?q=" + urllib.parse.quote_plus(query))
+                    _open_url("https://www.google.com/search?q=" + urllib.parse.quote_plus(query))
                     reply = f"Searching google for {query}."
                 print_say(reply)
                 speak(reply)
                 return True
 
-        # --- Compound: "open APP and type/write/search TEXT" ---
-        m = re.match(r"^(?:please\s+)?(?:open|launch|start)\s+(.+?)\s+and\s+(?:type|write|enter|input|put|search\s+for|search)\s+(.+)$", t)
+        # --- Compound: "open APP and/then type/write/search TEXT" ---
+        m = re.match(r"^(?:please\s+)?(?:open|launch|start)\s+(.+?)\s+(?:and|then)\s+(?:type|write|enter|input|put|search\s+for|search)\s+(.+)$", t)
         if m:
             app_part, typed = m.group(1).strip(), m.group(2).strip()
             typed = re.sub(r"\s+(?:and\s+|then\s+)?(?:press\s+)?enter\b.*$", "", typed).strip()
@@ -2648,6 +3171,14 @@ def main() -> None:
                         best_score, entry = score, v
                 if entry:
                     resolved = ("start", entry, ap)
+            if resolved is not None and resolved[0] == "site" and typed and re.search(r"\bsearch\b", t):
+                url_tpl = SEARCH_URLS.get(resolved[2]) or SEARCH_URLS.get(ap)
+                if url_tpl:
+                    _open_url(url_tpl.format(q=urllib.parse.quote_plus(typed)))
+                    reply = f"Searching {resolved[2]} for {typed}."
+                    print_say(reply)
+                    speak(reply)
+                    return True
             if resolved is not None and resolved[0] != "site" and typed:
                 kind, target, name = resolved
                 if kind == "fast":
@@ -2657,39 +3188,76 @@ def main() -> None:
                 else:
                     launch(target)
 
-                auto_enter = bool(re.search(r"\band\s+(?:search|look ?up)\b", t))
-
-                def _paste_text(text_to_type: str, press_enter: bool = False) -> None:
-                    def _p() -> None:
-                        time.sleep(3.0)
-                        try:
-                            subprocess.run(
-                                ["powershell", "-NoProfile", "-Command", "$input | Set-Clipboard"],
-                                input=text_to_type, text=True, capture_output=True,
-                                creationflags=CREATE_NO_WINDOW, timeout=15,
-                            )
-                            time.sleep(0.4)
-                            combo([0x11], 0x56)  # Ctrl+V
-                            if press_enter:
-                                time.sleep(0.3)
-                                tap_key(0x0D)  # Enter
-                        except Exception as exc:
-                            print(f"[paste error] {exc}", flush=True)
-                    threading.Thread(target=_p, daemon=True).start()
-
+                auto_enter = bool(re.search(r"\b(?:search|look ?up)\b", t))
                 _paste_text(typed, press_enter=auto_enter)
                 reply = f"Opened {name} and typed your text — press Enter there to submit it."
                 print_say(reply)
                 speak(reply)
                 return True
 
+        # --- Named links: "open links", "add link NAME URL", "remove link X" ---
+        if re.fullmatch(r"(?:please\s+)?(?:(?:open|show|manage|edit|view)\s+(?:the\s+|my\s+)?links?|link\s+list|what are my links|list (?:my )?links)", t):
+            if not os.path.exists(LINKS_PATH):
+                _links_save([])
+            entries = _links_load()
+            os.startfile(LINKS_PATH)
+            if entries:
+                reply = "Here's your links file — " + ", ".join(n for n, _ in entries) + ". Add new ones as name = link, one per line."
+            else:
+                reply = "Opened your links file — it's empty. Add lines like name = https://site.com, one per line."
+            print_say(reply)
+            speak(reply)
+            return True
+
+        m = re.match(r"^(?:please\s+)?(?:add|save|create|new|set)\s+(?:a\s+|my\s+)?link\s+(?:called\s+|named\s+)?(.+)$", t) or \
+            re.match(r"^(?:please\s+)?my\s+(.+?)\s+link\s+is\s+(.+)$", t)
+        if m:
+            rest = m.group(1) if len(m.groups()) == 1 else m.group(1) + " " + m.group(2)
+            um = re.search(r"\bhttps?\b|\bwww\b|\S+\s+dot\s+\S", rest, re.I)
+            if um:
+                name = rest[:um.start()].strip(" =")
+                url = _norm_spoken_url(rest[um.start():])
+            else:
+                name, url = rest.strip(), ""
+            if name and url:
+                entries = [(n, u) for n, u in _links_load() if n.lower() != name.lower()]
+                entries.append((name, url))
+                _links_save(entries)
+                reply = f"Saved link {name} — say 'open {name}' anytime."
+            else:
+                reply = "I need both a name and an address — like 'add link gym https colon slash slash gym dot com'."
+            print_say(reply)
+            speak(reply)
+            return True
+
+        m = re.match(r"^(?:please\s+)?(?:remove|delete|forget)\s+(?:the\s+|my\s+)?link\s+(.+)$", t)
+        if m:
+            name = m.group(1).strip()
+            entries = _links_load()
+            kept = [(n, u) for n, u in entries if n.lower() != name.lower()]
+            if len(kept) != len(entries):
+                _links_save(kept)
+                reply = f"Removed link {name}."
+            else:
+                reply = f"I don't have a link called {name}."
+            print_say(reply)
+            speak(reply)
+            return True
+
         m = re.match(
-            r"(?:please\s+)?(?:open|launch|start|run|bring up)\s+(?:the\s+|my\s+)?(.+)$",
+            r"(?:please\s+)?(?:open|launch|start|run|bring up|go to|visit)\s+(?:the\s+|my\s+)?(.+)$",
             t,
         )
         if m:
             target = m.group(1).strip()
             target = re.sub(r"^(app|application|program)\s+", "", target)
+            lk = _link_find(target)
+            if lk:
+                _open_url(lk[1])
+                reply = f"Opening {lk[0]}."
+                print_say(reply)
+                speak(reply)
+                return True
             for site, url in FAST_SITES.items():
                 if target == site or target.startswith(site + " ") or site in target:
                     launch(url)
@@ -2906,9 +3474,13 @@ def main() -> None:
             except Exception as exc:
                 print(f"[stt error] {exc}", flush=True)
                 text = ""
-            if not text:
+            if not text or not text.strip(" .,!?;:'\""):
                 _work_beep_stop.set()
                 print("(didn't catch that)", flush=True)
+                try:
+                    speak("Sorry, I didn't catch that — try again.")
+                except Exception:
+                    pass
                 continue
             text = correct_with_wordlist(text)
 

@@ -1,11 +1,11 @@
-# Aegis — personal voice assistant config
+# Aegis — personal voice agent config
 # Place this file next to aegis.py (AEGIS_HOME = the Aegis folder).
 
 [engine]
 default = "ollama"
 
 [intelligence]
-default_model = "qwen3.5:2b"
+default_model = "qwen3.5:9b"
 # default_model = "qwen3.5:35b"    # Better for complex tasks
 
 [agent]
