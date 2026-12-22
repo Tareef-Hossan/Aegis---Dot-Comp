@@ -2914,14 +2914,21 @@ def main() -> None:
                 return True
 
         # --- Scroll / Shorts-Reels navigation (mouse wheel at cursor) ---
-        sm = re.match(r"^(?:please\s+)?(?:scroll|swipe|go)\s+(up|down)(?:\s+(\d+))?(?:\s+(?:times|clicks|notches|pages|strokes))?(?:\s+(?:on\s+)?(?:my\s+|the\s+)?(?:screen|page|window))?\s*$", t)
+        sm = re.match(r"^(?:please\s+)?(?:scroll|swipe|go)\s+(.+?)\s*$", t)
         if sm:
-            n = int(sm.group(2)) if sm.group(2) else 4
-            _scroll(n if sm.group(1) == "down" else -n)
-            reply = f"Scrolled {sm.group(1)} {n} times."
-            print_say(reply)
-            speak(reply)
-            return True
+            toks = sm.group(1).split()
+            allowed = {"up", "down", "my", "the", "screen", "page", "window",
+                       "it", "that", "this", "times", "clicks", "notches",
+                       "pages", "strokes", "please"}
+            if toks and all(tok.isdigit() or tok in allowed for tok in toks):
+                direction = "up" if "up" in toks and "down" not in toks else "down"
+                nums = [int(x) for x in toks if x.isdigit()]
+                n = nums[0] if nums else 4
+                _scroll(n if direction == "down" else -n)
+                reply = f"Scrolled {direction} {n} times."
+                print_say(reply)
+                speak(reply)
+                return True
         vm = re.match(r"^(?:please\s+)?(next|previous|last|prev)\s+(shorts?|reels?|stories)\b", t)
         if vm:
             direction = -5 if vm.group(1) in ("previous", "last", "prev") else 5
