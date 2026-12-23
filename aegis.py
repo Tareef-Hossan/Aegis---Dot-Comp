@@ -989,15 +989,47 @@ def _popup_thread() -> None:
         root = tk.Tk()
         root.overrideredirect(True)
         root.attributes("-topmost", True)
-        root.configure(bg="#0d1117")
-        lbl = tk.Label(root, text="Aegis is listening — hold Ctrl+Insert",
-                       fg="#e6edf3", bg="#0d1117",
-                       font=("Segoe UI", 11, "bold"), padx=18, pady=10)
-        lbl.pack()
-        sw, sh = root.winfo_screenwidth(), root.winfo_screenheight() - 120
+        root.configure(bg="#0b0e14")
+
+        CARD = "#10151f"
+        EDGE = "#1c2333"
+        ACCENT = "#38e1ff"
+        TXT = "#e8eef7"
+        DIM = "#7d8aa0"
+
+        border = tk.Frame(root, bg=EDGE)
+        border.pack()
+        card = tk.Frame(border, bg=CARD, padx=0, pady=0)
+        card.pack()
+
+        # accent bar on the left edge
+        bar = tk.Frame(card, bg=ACCENT, width=4)
+        bar.pack(side="left", fill="y")
+        inner = tk.Frame(card, bg=CARD)
+        inner.pack(side="left", fill="both", expand=True)
+
+        title = tk.Label(inner, text="AEGIS", fg=ACCENT, bg=CARD,
+                         font=("Segoe UI", 13, "bold"))
+        title.pack(anchor="w", padx=20, pady=(14, 0))
+        status = tk.Label(inner, text="Listening…", fg=TXT, bg=CARD,
+                          font=("Segoe UI", 10))
+        status.pack(anchor="w", padx=20)
+        hint = tk.Label(inner, text="tap Insert or hold Ctrl+Insert",
+                        fg=DIM, bg=CARD, font=("Segoe UI", 8))
+        hint.pack(anchor="w", padx=20, pady=(0, 12))
+
+        # pulsing dots row
+        dots_row = tk.Frame(inner, bg=CARD)
+        dots_row.pack(anchor="w", padx=20, pady=(0, 14))
+        dots = [tk.Label(dots_row, text="●", fg=DIM, bg=CARD,
+                         font=("Segoe UI", 9)) for _ in range(5)]
+        for d in dots:
+            d.pack(side="left", padx=3)
+
+        sw, sh = root.winfo_screenwidth(), root.winfo_screenheight() - 140
         root.geometry(f"+{sw//2}+{sh}")
         root.withdraw()
-        visible = {"v": False}
+        visible = {"v": False, "phase": 0}
 
         def place():
             root.update_idletasks()
@@ -1006,29 +1038,41 @@ def _popup_thread() -> None:
 
         place()
 
+        DOT_COLORS = [DIM, "#4a5a75", ACCENT, "#7df3ff", "#ffffff"]
+
         def pulse(n=0):
             if visible["v"]:
-                shade = "#0d1117" if n % 2 == 0 else "#161b22"
-                root.configure(bg=shade)
-                lbl.configure(bg=shade)
-                root.after(600, lambda: pulse(n + 1))
+                ph = n % 10
+                for i, d in enumerate(dots):
+                    # wave: brightness peaks traveling left->right
+                    dist = abs(i - (ph % 5))
+                    shade = DOT_COLORS[max(0, 4 - dist)]
+                    d.configure(fg=shade)
+                # subtle card breathing
+                shade = "#10151f" if (n // 5) % 2 == 0 else "#131a28"
+                for w in (card, inner):
+                    w.configure(bg=shade)
+                for w in (title, status, hint, dots_row) + tuple(dots):
+                    w.configure(bg=shade)
+                root.after(140, lambda: pulse(n + 1))
+
+        def show_popup():
+            visible["v"] = True
+            place()
+            root.deiconify()
+            pulse(0)
 
         def drain():
             try:
                 while True:
                     cmd = _POPUP_Q.get_nowait()
                     if isinstance(cmd, tuple) and cmd[0] == "text":
-                        lbl.config(text=cmd[1])
+                        status.configure(text=cmd[1])
                         if not visible["v"]:
-                            visible["v"] = True
-                            place()
-                            root.deiconify()
-                            pulse(0)
+                            show_popup()
                     elif cmd == "show" and not visible["v"]:
-                        visible["v"] = True
-                        place()
-                        root.deiconify()
-                        pulse(0)
+                        status.configure(text="Listening…")
+                        show_popup()
                     elif cmd == "hide" and visible["v"]:
                         visible["v"] = False
                         root.withdraw()
