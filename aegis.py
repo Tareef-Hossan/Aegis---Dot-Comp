@@ -578,6 +578,105 @@ def _master_volume():
         return None
 
 
+def _ep_volume(device):
+    try:
+        from ctypes import POINTER, cast
+        from pycaw.api.endpointvolume import IAudioEndpointVolume
+        return cast(device.EndpointVolume, POINTER(IAudioEndpointVolume))
+    except Exception:
+        return None
+
+
+def _audio_devices(flow: int):
+    """flow: 0 = render (speakers), 1 = capture (mics). Active devices only."""
+    try:
+        from pycaw.pycaw import AudioUtilities
+        return AudioUtilities.GetAllDevices(data_flow=flow, device_state=1)
+    except Exception:
+        return []
+
+
+def _default_audio_device(flow: int):
+    """Default active endpoint: flow 0 = render, 1 = capture. Returns AudioDevice."""
+    try:
+        from pycaw.pycaw import AudioUtilities
+        enum = AudioUtilities.GetDeviceEnumerator()
+        imm = enum.GetDefaultAudioEndpoint(flow, 0)  # eConsole role
+        return AudioUtilities.CreateDevice(imm)
+    except Exception:
+        devs = _audio_devices(flow)
+        return devs[0] if devs else None
+
+
+def _default_capture():
+    return _default_audio_device(1)
+
+
+def _default_render():
+    try:
+        from pycaw.pycaw import AudioUtilities
+        return AudioUtilities.GetSpeakers()
+    except Exception:
+        return _default_audio_device(0)
+
+
+def _set_audio_default(device) -> bool:
+    try:
+        from pycaw.pycaw import AudioUtilities
+        AudioUtilities.SetDefaultDevice(device.id)
+        return True
+    except Exception:
+        return False
+
+
+def _audio_device_names(flow: int) -> list[str]:
+    out = []
+    for d in _audio_devices(flow):
+        try:
+            out.append(d.FriendlyName)
+        except Exception:
+            pass
+    return out
+
+
+def _find_audio_device(query: str, flow: int):
+    """Fuzzy-match a spoken device name against active endpoints."""
+    q = re.sub(r"[^a-z0-9 ]", "", query.lower())
+    qwords = [w for w in q.split() if w]
+    if not qwords:
+        return None
+    best, best_score = None, 0
+    for d in _audio_devices(flow):
+        try:
+            name = d.FriendlyName.lower()
+        except Exception:
+            continue
+        score = sum(1 for w in qwords if w in name)
+        # penalize headset/hands-free variants unless asked for
+        if score > best_score:
+            best, best_score = d, score
+    return best if best_score > 0 else None
+
+
+def _mic_mute(muted: bool):
+    dev = _default_capture()
+    if dev is None:
+        return False
+    vol = _ep_volume(dev)
+    if vol is None:
+        return False
+    vol.SetMute(1 if muted else 0, None)
+    return True
+
+
+def _speaker_mute(muted: bool):
+    vol = _master_volume()
+    if vol is None:
+        return False
+    vol.SetMute(1 if muted else 0, None)
+    return True
+
+
 def _bt_paired(name: str) -> str | None:
     """Find a paired Bluetooth device by name fragment. Returns FriendlyName."""
     try:
@@ -2733,6 +2832,103 @@ def main() -> None:
                 print_say(reply)
                 speak(reply)
                 return True
+
+        # --- Mic mute: "mute my mic" / "unmute the microphone" ---
+        if re.fullmatch(r"(?:please\s+)?(?:mute|unmute|turn\s+(?:on|off)|enable|disable|silence)\s+(?:my\s+|the\s+)?(?:mic|microphone|mic\s+input|mic\s+audio)s?", t):
+            want_mute = not bool(re.search(r"\b(unmute|on|enable)\b", t))
+            if _mic_mute(want_mute):
+                reply = "Microphone muted." if want_mute else "Microphone unmuted."
+            else:
+                reply = "I couldn't reach the microphone."
+            print_say(reply)
+            speak(reply)
+            return True
+
+        # --- Speaker mute: "mute my speakers" / "unmute speakers" ---
+        if re.fullmatch(r"(?:please\s+)?(?:mute|unmute|turn\s+(?:on|off)|enable|disable)\s+(?:my\s+|the\s+)?(?:speakers?|audio\s+output|sound)s?", t):
+            want_mute = not bool(re.search(r"\b(unmute|on|enable)\b", t))
+            if _speaker_mute(want_mute):
+                reply = "Speakers muted." if want_mute else "Speakers unmuted."
+            else:
+                reply = "I couldn't reach the volume control."
+            print_say(reply)
+            speak(reply)
+            return True
+
+        # --- Mic volume: "set mic volume to 50" / "microphone volume forty" ---
+        m = re.match(r"^(?:please\s+)?(?:set\s+|turn\s+)?(?:mic|microphone)\s*(?:volume|vol|level)?\s*(?:to\s+|at\s+)?([\da-z]+)\s*(?:%|percent)?$", t)
+        if m:
+            tok = m.group(1)
+            pct = int(tok) if tok.isdigit() else VOL_WORDS.get(tok)
+            if pct is not None:
+                pct = max(0, min(100, pct))
+                dev = _default_capture()
+                vol = _ep_volume(dev) if dev else None
+                if vol is not None:
+                    try:
+                        vol.SetMasterVolumeLevelScalar(pct / 100.0, None)
+                        reply = f"Microphone volume set to {pct} percent."
+                    except Exception:
+                        reply = "I couldn't change the mic volume."
+                else:
+                    reply = "I couldn't reach the microphone."
+                print_say(reply)
+                speak(reply)
+                return True
+
+        # --- Switch mic: "switch mic to usb mic" / "change microphone to headset" ---
+        m = re.match(r"^(?:please\s+)?(?:switch|change|set|use|make)\s+(?:my\s+|the\s+)?(?:mic|microphone|mic\s+input)\s*(?:to|as|on)\s+(.+?)\s*$", t)
+        if m:
+            target = m.group(1).strip()
+            dev = _find_audio_device(target, 1)
+            if dev is not None:
+                if _set_audio_default(dev):
+                    try:
+                        name = dev.FriendlyName
+                    except Exception:
+                        name = target
+                    reply = f"Microphone switched to {name}."
+                else:
+                    reply = "I found it but Windows wouldn't let me switch."
+            else:
+                reply = f"I couldn't find a microphone matching {target}. Say 'list microphones' to hear what's connected."
+            print_say(reply)
+            speak(reply)
+            return True
+
+        # --- Switch speakers: "change speakers to hdmi" / "set audio output to usb" ---
+        m = re.match(r"^(?:please\s+)?(?:switch|change|set|use|make)\s+(?:my\s+|the\s+)?(?:speakers?|audio\s+output|sound\s+output|output)\s*(?:to|as|on)\s+(.+?)\s*$", t)
+        if m:
+            target = m.group(1).strip()
+            dev = _find_audio_device(target, 0)
+            if dev is not None:
+                if _set_audio_default(dev):
+                    try:
+                        name = dev.FriendlyName
+                    except Exception:
+                        name = target
+                    reply = f"Audio output switched to {name}."
+                else:
+                    reply = "I found it but Windows wouldn't let me switch."
+            else:
+                reply = f"I couldn't find speakers matching {target}. Say 'list speakers' to hear what's connected."
+            print_say(reply)
+            speak(reply)
+            return True
+
+        # --- List devices: "what microphones do I have" / "list speakers" ---
+        if re.search(r"\b(?:list|show|what|which)\b", t) and re.search(r"\b(?:mic|microphone|speaker|audio\s+device|output\s+device)s?\b", t) and not re.search(r"\b(?:volume|mute|unmute|switch|change|set)\b", t):
+            mics = _audio_device_names(1)
+            spk = _audio_device_names(0)
+            parts = []
+            if mics:
+                parts.append("Microphones: " + ", ".join(n.split(" (")[0] for n in mics[:5]))
+            if spk:
+                parts.append("Speakers: " + ", ".join(n.split(" (")[0] for n in spk[:5]))
+            reply = ". ".join(parts) if parts else "I don't see any audio devices."
+            print_say(reply)
+            speak(reply)
+            return True
 
         # --- Bluetooth: "connect HOCO W35" / "connect to hoco w35 in bluetooth" ---
         m = re.match(r"^(?:please\s+)?(?:connect|pair|link|join)(?:\s+to)?\s+(?:my\s+|the\s+)?(.+?)\s*(?:(?:in|on|via|over|through|with|using)\s+)?(?:bluetooth\s*)?$", t) or \
