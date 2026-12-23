@@ -2850,6 +2850,7 @@ def main() -> None:
     _work_beep_thread = None
     _last_results: list = []
     _ptt_event = threading.Event()
+    _ptt_tap = threading.Event()  # bare Insert tap — applies armed command
 
     def _hotkey_listener() -> None:
         """Dedicated thread: detects Ctrl+Insert presses even while the
@@ -2857,6 +2858,8 @@ def main() -> None:
         Debounced: injected keystrokes (Ctrl+V etc.) can't fake a press."""
         down_count = 0
         fired = False
+        ins_count = 0
+        ins_fired = False
         while True:
             down = ptt_down()
             down_count = down_count + 1 if down else 0
@@ -2871,6 +2874,15 @@ def main() -> None:
                         pass
             if not down:
                 fired = False
+            # Bare Insert tap (no Ctrl needed) — the "apply" click for
+            # wake-armed commands. ~60ms debounce kills key bounce.
+            ins = bool(_u32.GetAsyncKeyState(VK_INSERT) & 0x8000)
+            ins_count = ins_count + 1 if ins else 0
+            if ins_count == 2 and not ins_fired:
+                ins_fired = True
+                _ptt_tap.set()
+            if not ins:
+                ins_fired = False
             time.sleep(0.03)
 
     threading.Thread(target=_hotkey_listener, daemon=True).start()
@@ -4726,7 +4738,7 @@ def main() -> None:
             print("\nHold Ctrl+Insert and speak...", end="", flush=True)
             typed_cmd = None
             ptt_hits = 0
-            while not _ptt_event.is_set():
+            while not (_ptt_event.is_set() or _ptt_tap.is_set()):
                 jobs[:] = [j for j in jobs if j["thread"].is_alive()]
                 try:
                     typed_cmd = _typed_queue.get_nowait()
@@ -4748,7 +4760,8 @@ def main() -> None:
                 print(".", end="", flush=True)
 
             _ptt_event.clear()  # consume the press — latched presses during
-                                # processing still interrupt the task
+            _ptt_tap.clear()    # processing still interrupt the task
+                                # until the next recording starts
             _speak_abort.clear()  # fresh command cycle — abort only sticks
                                   # until the next recording starts
 
