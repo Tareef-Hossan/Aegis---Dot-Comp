@@ -976,6 +976,13 @@ def _popup_hide() -> None:
         pass
 
 
+def _popup_text(msg: str) -> None:
+    try:
+        _POPUP_Q.put_nowait(("text", msg))
+    except Exception:
+        pass
+
+
 def _popup_thread() -> None:
     try:
         import tkinter as tk
@@ -1010,7 +1017,14 @@ def _popup_thread() -> None:
             try:
                 while True:
                     cmd = _POPUP_Q.get_nowait()
-                    if cmd == "show" and not visible["v"]:
+                    if isinstance(cmd, tuple) and cmd[0] == "text":
+                        lbl.config(text=cmd[1])
+                        if not visible["v"]:
+                            visible["v"] = True
+                            place()
+                            root.deiconify()
+                            pulse(0)
+                    elif cmd == "show" and not visible["v"]:
                         visible["v"] = True
                         place()
                         root.deiconify()
@@ -4726,8 +4740,8 @@ def main() -> None:
                 gui_prev = gd
                 if ptt_down():
                     ptt_hits += 1
-                    if ptt_hits >= 3:  # ~150ms sustained — injected Ctrl
-                        break            # keystrokes can't fake a press
+                    if ptt_hits >= 2:  # ~100ms — a quick click counts as a press;
+                        break            # injected Ctrl keystrokes still can't
                 else:
                     ptt_hits = 0
                 time.sleep(0.05)
@@ -4775,20 +4789,14 @@ def main() -> None:
                     return
                 continue
 
-            if not ptt_down():
-                # Press was latched during processing but keys are already
-                # released — skip the empty beep+record cycle entirely
-                continue
-
-            # Wake-armed: "hey aegis" → you spoke a command → insert runs
-            # the buffered audio through the main transcriber.
+            # Wake-armed: "hey aegis" → you spoke a command → a single
+            # insert CLICK runs the buffered audio. Works on tap or hold.
             if _ARMED["awaiting"]:
                 print(f"[wake] insert while armed: pcm={len(_ARMED['pcm'])} chunks, "
                       f"{_ARMED['until'] - time.time():.1f}s left", flush=True)
             if _ARMED["awaiting"] and _ARMED["pcm"] and time.time() < _ARMED["until"]:
                 pcm_frames = _ARMED["pcm"]
                 _ARMED.update({"awaiting": False, "until": 0.0, "pcm": []})
-                _popup_hide()
                 buf = io.BytesIO()
                 with wave.open(buf, "wb") as wf:
                     wf.setnchannels(1)
@@ -4804,6 +4812,9 @@ def main() -> None:
                         text = ""
                     if text and text.strip(" .,!?;:'\""):
                         print(f"\n\nYou (wake): {text}", flush=True)
+                        _popup_show()
+                        _popup_text(f"Heard: {text}")
+                        threading.Timer(12.0, _popup_hide).start()
                         try:
                             speak("Working on it.")
                         except Exception:
@@ -4821,6 +4832,11 @@ def main() -> None:
                         continue
                 # Nothing usable heard — fall through to normal record path
             _ARMED.update({"awaiting": False, "until": 0.0, "pcm": []})
+
+            if not ptt_down():
+                # Press was latched during processing but keys are already
+                # released — skip the empty beep+record cycle entirely
+                continue
 
             print("\n\nlistening...", flush=True)
             _popup_hide()
@@ -4852,6 +4868,9 @@ def main() -> None:
                     pass
                 continue
             text = correct_with_wordlist(text)
+            _popup_show()
+            _popup_text(f"Heard: {text}")
+            threading.Timer(10.0, _popup_hide).start()
 
             job = handle_command(text)
             if job is not None:
