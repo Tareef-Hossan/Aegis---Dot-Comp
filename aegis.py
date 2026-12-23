@@ -959,6 +959,7 @@ _WAKE = {"on": True, "model": None, "thread": None}
 # Armed command: after "hey aegis", the listener keeps capturing the NEXT
 # thing you say — pressing Ctrl+Insert then runs that text instantly.
 _ARMED = {"awaiting": False, "until": 0.0, "pcm": []}
+_WAKE_STREAM_OPEN = threading.Event()  # set while wake listener holds the mic
 
 
 def _popup_show() -> None:
@@ -1082,6 +1083,7 @@ def _wake_listener() -> None:
         # come out empty ("didn't catch that").
         frames: list = []
         try:
+            _WAKE_STREAM_OPEN.set()
             with sd.RawInputStream(samplerate=SAMPLE_RATE, channels=1,
                                    dtype="int16", blocksize=CHUNK) as stream:
                 while len(frames) < frames_per_chunk:
@@ -1100,7 +1102,10 @@ def _wake_listener() -> None:
                         _ARMED["pcm"].append(b)
                         if len(_ARMED["pcm"]) > 640:  # ~19s cap
                             del _ARMED["pcm"][:-600]
-        except Exception:
+            _WAKE_STREAM_OPEN.clear()
+        except Exception as exc:
+            _WAKE_STREAM_OPEN.clear()
+            print(f"[wake] stream error: {exc}", flush=True)
             time.sleep(0.5)
             continue
         if not frames:
@@ -1941,6 +1946,12 @@ def record_while_held() -> bytes:
     up_count = 0
 
     _RECORDING.set()
+    # Wait for the wake listener to release the mic — this device only
+    # serves one capture client; overlapping streams record silence.
+    _w = 0.0
+    while _WAKE_STREAM_OPEN.is_set() and _w < 2.0:
+        time.sleep(0.05)
+        _w += 0.05
     try:
         with sd.RawInputStream(
             samplerate=SAMPLE_RATE, channels=1, dtype="int16", blocksize=CHUNK
@@ -3434,7 +3445,7 @@ def main() -> None:
             return True
 
         # --- Timer: "set a timer for 10 minutes" / "10 minute timer" ---
-        m = re.search(r"^(?:please\s+)?(?:set\s+|start\s+)?(?:a\s+|the\s+)?timer\s+(?:for\s+)?(.+?)\s*$", t) or \
+        m = re.search(r"^(?:please\s+)?(?:set|start|sit|sat|set\s+a|start\s+a)?\s*(?:a\s+|the\s+)?timer\s+(?:for\s+)?(.+?)\s*$", t) or \
             re.search(r"^(.+?)\s+(?:timer|alarm|reminder)\s*$", t)
         if m and re.search(r"\b(?:timer|alarm|reminder)\b", t):
             tail = m.group(1).strip()
@@ -4771,6 +4782,9 @@ def main() -> None:
 
             # Wake-armed: "hey aegis" → you spoke a command → insert runs
             # the buffered audio through the main transcriber.
+            if _ARMED["awaiting"]:
+                print(f"[wake] insert while armed: pcm={len(_ARMED['pcm'])} chunks, "
+                      f"{_ARMED['until'] - time.time():.1f}s left", flush=True)
             if _ARMED["awaiting"] and _ARMED["pcm"] and time.time() < _ARMED["until"]:
                 pcm_frames = _ARMED["pcm"]
                 _ARMED.update({"awaiting": False, "until": 0.0, "pcm": []})
