@@ -712,6 +712,9 @@ _MACRO_DEPTH = 0
 _SPEAK_FN = None  # set inside main() once speak() exists
 _RECORDING = threading.Event()
 _SPEAKING_EV = threading.Event()
+_CANCEL = threading.Event()        # set on interrupt — long ops poll this
+_BARGE = threading.Event()         # set to kill TTS playback externally
+_ACTIVE_JOBS: list = []            # live agent jobs, for wake-word cancel
 
 
 def _say(text: str) -> None:
@@ -991,47 +994,34 @@ def _popup_thread() -> None:
         root.attributes("-topmost", True)
         root.configure(bg="#0b0e14")
 
-        CARD = "#10151f"
-        EDGE = "#1c2333"
-        ACCENT = "#38e1ff"
+        CARD = "#0b0e14"
         TXT = "#e8eef7"
-        DIM = "#7d8aa0"
+        DIM = "#8b98ad"
 
-        border = tk.Frame(root, bg=EDGE)
+        border = tk.Frame(root, bg="#1a2233")
         border.pack()
-        card = tk.Frame(border, bg=CARD, padx=0, pady=0)
+        card = tk.Frame(border, bg=CARD)
         card.pack()
 
-        # accent bar on the left edge
-        bar = tk.Frame(card, bg=ACCENT, width=4)
-        bar.pack(side="left", fill="y")
-        inner = tk.Frame(card, bg=CARD)
-        inner.pack(side="left", fill="both", expand=True)
-
-        # heartbeat orb + text column
-        body = tk.Frame(inner, bg=CARD)
-        body.pack(anchor="w", padx=16, pady=(12, 14))
-
-        orb = tk.Canvas(body, width=72, height=72, bg=CARD,
+        # Siri-style: big glowing orb centered, wordmark + status below
+        ORB = 120
+        orb = tk.Canvas(card, width=ORB, height=ORB, bg=CARD,
                         highlightthickness=0)
-        orb.pack(side="left", padx=(0, 14))
-
-        txtcol = tk.Frame(body, bg=CARD)
-        txtcol.pack(side="left")
-        title = tk.Label(txtcol, text="AEGIS", fg=ACCENT, bg=CARD,
-                         font=("Segoe UI", 13, "bold"))
-        title.pack(anchor="w")
-        status = tk.Label(txtcol, text="Listening…", fg=TXT, bg=CARD,
+        orb.pack(pady=(16, 4))
+        title = tk.Label(card, text="AEGIS", fg="#38e1ff", bg=CARD,
+                         font=("Segoe UI", 15, "bold"))
+        title.pack()
+        status = tk.Label(card, text="Listening…", fg=TXT, bg=CARD,
                           font=("Segoe UI", 10))
-        status.pack(anchor="w")
-        hint = tk.Label(txtcol, text="tap Insert or hold Ctrl+Insert",
+        status.pack()
+        hint = tk.Label(card, text="tap Insert or hold Ctrl+Insert",
                         fg=DIM, bg=CARD, font=("Segoe UI", 8))
-        hint.pack(anchor="w", pady=(2, 0))
+        hint.pack(pady=(0, 14))
 
         sw, sh = root.winfo_screenwidth(), root.winfo_screenheight() - 140
         root.geometry(f"+{sw//2}+{sh}")
         root.withdraw()
-        visible = {"v": False, "phase": 0}
+        visible = {"v": False}
 
         def place():
             root.update_idletasks()
@@ -1041,31 +1031,41 @@ def _popup_thread() -> None:
         place()
 
         import math as _math
-        ORB_CX = ORB_CY = 36
+        CX = CY = ORB / 2
 
         def _beat(phase: float) -> float:
-            """Heartbeat envelope 0..1: lub-dub over one ~1.15s cycle."""
+            """Heartbeat envelope 0..1: lub-dub over one ~1.1s cycle."""
             p = phase % 1.0
-            lub = _math.exp(-(((p - 0.14) / 0.055) ** 2))
-            dub = 0.55 * _math.exp(-(((p - 0.36) / 0.05) ** 2))
+            lub = _math.exp(-(((p - 0.13) / 0.05) ** 2))
+            dub = 0.55 * _math.exp(-(((p - 0.34) / 0.045) ** 2))
             return min(1.0, lub + dub)
 
-        def draw_orb(env: float) -> None:
+        def draw_orb(t: float) -> None:
             orb.delete("all")
-            r = 13 + 17 * env
-            # glow halo
-            orb.create_oval(ORB_CX - r * 1.9, ORB_CY - r * 1.9,
-                            ORB_CX + r * 1.9, ORB_CY + r * 1.9,
-                            fill="#0e3a4d", outline="")
-            # ring
-            orb.create_oval(ORB_CX - r, ORB_CY - r,
-                            ORB_CX + r, ORB_CY + r,
-                            fill=ACCENT, outline="")
-            # hot core at peak
-            core = 5 + 6 * env
-            orb.create_oval(ORB_CX - core, ORB_CY - core,
-                            ORB_CX + core, ORB_CY + core,
-                            fill="#d9fbff", outline="")
+            # Siri-ish breathing + heartbeat
+            breathe = 0.5 + 0.5 * _math.sin(t * 2.1)
+            beat = _beat(t)
+            env = 0.55 + 0.45 * beat
+            r = 26 + 14 * env + 4 * breathe
+            cx, cy = CX, CY
+            # outer glow layers (dark -> cyan -> bright core)
+            layers = [
+                (r * 1.75, "#0a2f4a"),
+                (r * 1.45, "#0e4a6e"),
+                (r * 1.18, "#1495b8"),
+                (r, "#38e1ff"),
+                (r * 0.72, "#8ff0ff"),
+                (r * 0.45, "#e6fdff"),
+            ]
+            for lr, col in layers:
+                orb.create_oval(cx - lr, cy - lr, cx + lr, cy + lr,
+                                fill=col, outline="")
+            # specular highlight drifting slowly
+            hx = cx + r * 0.35 * _math.cos(t * 0.9)
+            hy = cy - r * 0.38 + r * 0.12 * _math.sin(t * 1.7)
+            hr = r * 0.22
+            orb.create_oval(hx - hr, hy - hr, hx + hr, hy + hr,
+                            fill="#ffffff", outline="")
 
         beat_t0 = [None]
 
@@ -1073,15 +1073,8 @@ def _popup_thread() -> None:
             if visible["v"]:
                 if beat_t0[0] is None:
                     beat_t0[0] = time.monotonic()
-                env = _beat(time.monotonic() - beat_t0[0])
-                draw_orb(env)
-                # subtle card breathing on the beat
-                shade = "#10151f" if env < 0.5 else "#14202e"
-                for w in (card, inner, body, txtcol):
-                    w.configure(bg=shade)
-                for w in (title, status, hint):
-                    w.configure(bg=shade)
-                orb.configure(bg=shade)
+                t = time.monotonic() - beat_t0[0]
+                draw_orb(t)
                 root.after(50, lambda: pulse(n + 1))
 
         def show_popup():
@@ -1132,9 +1125,10 @@ def _wake_listener() -> None:
             return True
         return len(w) >= 4 and difflib.SequenceMatcher(None, w, "aegis").ratio() >= 0.55
 
-    def _wake_hit(text: str) -> bool:
+    def _wake_hit(text: str, require_greeting: bool = False) -> bool:
         """Strict: greeting+name, or a short utterance that IS the name.
-        Kills hallucinated 'Aegis' inside long unrelated transcripts."""
+        Kills hallucinated 'Aegis' inside long unrelated transcripts.
+        require_greeting=True while Aegis speaks — stops self-trigger."""
         if not text:
             return False
         low = text.lower().strip()
@@ -1155,6 +1149,8 @@ def _wake_listener() -> None:
         if not name_hit:
             return False
         greeted = bool(re.match(r"^(?:hey|hello|hi|yo|ok|okay|say|listen)\b", low))
+        if require_greeting:
+            return greeted
         # "hey aegis ..." always fires; bare/embedded name only if short
         return greeted or len(words) <= 3
 
@@ -1176,7 +1172,7 @@ def _wake_listener() -> None:
                     # While armed we're EXPECTED to hear the command even
                     # with insert held — only real recording/TTS pauses us.
                     ptt_block = _ptt_busy() and not _ARMED["awaiting"]
-                    if not _WAKE["on"] or _RECORDING.is_set() or _SPEAKING_EV.is_set() or ptt_block:
+                    if not _WAKE["on"] or _RECORDING.is_set() or ptt_block:
                         frames = []
                         break
                     raw, _ = stream.read(CHUNK)
@@ -1198,7 +1194,6 @@ def _wake_listener() -> None:
             # Mic is busy (PTT recording / TTS) — stay closed until it's free
             # instead of churning open/close cycles.
             while (_WAKE["on"] and (_RECORDING.is_set() or
-                   _SPEAKING_EV.is_set() or
                    (_ptt_busy() and not _ARMED["awaiting"]))):
                 time.sleep(0.3)
             continue
@@ -1210,7 +1205,7 @@ def _wake_listener() -> None:
             _ARMED.update({"awaiting": False, "pcm": []})
         now = time.time()
         ptt_block = _ptt_busy() and not _ARMED["awaiting"]
-        if now < cooldown or _RECORDING.is_set() or _SPEAKING_EV.is_set() or ptt_block:
+        if now < cooldown or _RECORDING.is_set() or ptt_block:
             continue
         try:
             pcm = np.frombuffer(b"".join(frames), dtype=np.int16).astype(np.float32) / 32768.0
@@ -1222,12 +1217,25 @@ def _wake_listener() -> None:
             text = " ".join(s.text for s in segs_list).strip()
         except Exception:
             continue
-        if _wake_hit(text):
+        speaking = _SPEAKING_EV.is_set()
+        if _wake_hit(text, require_greeting=speaking):
             cooldown = time.time() + 12.0
             _ARMED["until"] = time.time() + 25.0
             _ARMED["awaiting"] = True
             _ARMED["pcm"] = []
-            print(f"[wake] heard: {text!r}", flush=True)
+            # Interrupt whatever Aegis is doing — stop speech, cancel
+            # running jobs, abort long operations — then listen.
+            _CANCEL.set()
+            _BARGE.set()
+            for j in list(_ACTIVE_JOBS):
+                j["cancelled"] = True
+            _ACTIVE_JOBS.clear()
+            try:
+                import sounddevice as _sd
+                _sd.stop()
+            except Exception:
+                pass
+            print(f"[wake] heard: {text!r} (interrupt)", flush=True)
             _popup_show()
             beep(1568, 0.15, 0.35)
             threading.Timer(15.0, _popup_hide).start()
@@ -2414,8 +2422,7 @@ def _img_b64(img) -> str:
     return base64.b64encode(buf.getvalue()).decode()
 
 
-def _vlm_ask(prompt: str, image=None, max_tokens: int = 300) -> str:
-    """Ask the local vision model about `image` (PIL) or text-only."""
+def _vlm_request(prompt: str, image, max_tokens: int) -> str:
     import json
     import urllib.request
     payload = {
@@ -2433,6 +2440,29 @@ def _vlm_ask(prompt: str, image=None, max_tokens: int = 300) -> str:
         headers={"Content-Type": "application/json"})
     with urllib.request.urlopen(req, timeout=_VLM_TIMEOUT) as r:
         return json.loads(r.read()).get("response", "").strip()
+
+
+def _vlm_ask(prompt: str, image=None, max_tokens: int = 300) -> str:
+    """Ask the local vision model. Runs the HTTP call on a thread and polls
+    _CANCEL so a hotkey press interrupts even a 60s inference — returns ""
+    when cancelled (callers treat empty as 'say nothing')."""
+    box: dict = {}
+
+    def _run() -> None:
+        try:
+            box["text"] = _vlm_request(prompt, image, max_tokens)
+        except Exception as exc:
+            box["err"] = exc
+
+    th = threading.Thread(target=_run, daemon=True)
+    th.start()
+    while th.is_alive():
+        if _CANCEL.is_set():
+            return ""
+        th.join(0.15)
+    if "err" in box:
+        raise box["err"]
+    return box.get("text", "")
 
 
 def _vision_describe() -> str:
@@ -3070,12 +3100,13 @@ def main() -> None:
             if down_count == 5 and not fired:  # ~150ms sustained = real press
                 fired = True
                 _ptt_event.set()
-                if _speaking.is_set():
-                    _speak_abort.set()
-                    try:
-                        sd.stop()
-                    except Exception:
-                        pass
+                _CANCEL.set()          # interrupt any long operation
+                _speak_abort.set()
+                _BARGE.set()
+                try:
+                    sd.stop()
+                except Exception:
+                    pass
             if not down:
                 fired = False
             # Bare Insert tap (no Ctrl needed) — the "apply" click for
@@ -3085,6 +3116,7 @@ def main() -> None:
             if ins_count == 2 and not ins_fired:
                 ins_fired = True
                 _ptt_tap.set()
+                _CANCEL.set()
             if not ins:
                 ins_fired = False
             time.sleep(0.03)
@@ -3111,7 +3143,7 @@ def main() -> None:
             _SPEAKING_EV.clear()
 
     def _speak_do(text: str) -> None:
-        if _speak_abort.is_set():
+        if (_speak_abort.is_set() or _BARGE.is_set()):
             return
         # One synthesis call per reply = no gaps between lines.
         # Falls back to per-line chunks if Kokoro rejects long text.
@@ -3125,13 +3157,13 @@ def main() -> None:
         )
         try:
             result = tts.synthesize(clean or text, voice_id=voice_id, speed=speed)
-            if result.audio and not _speak_abort.is_set():
+            if result.audio and not (_speak_abort.is_set() or _BARGE.is_set()):
                 from aegis_core.speech.voice_io import play_wav
 
                 play_wav(result.audio)
             return
         except Exception:
-            if _speak_abort.is_set():
+            if (_speak_abort.is_set() or _BARGE.is_set()):
                 return
         chunks = []
         for line in text.split("\n"):
@@ -3142,7 +3174,7 @@ def main() -> None:
                 p.strip() for p in re.split(r"(?<=[.!?])\s+", line) if p.strip()
             )
         for part in chunks or [text]:
-            if _speak_abort.is_set():
+            if (_speak_abort.is_set() or _BARGE.is_set()):
                 return
             result = tts.synthesize(part, voice_id=voice_id, speed=speed)
             if result.audio:
@@ -3293,6 +3325,8 @@ def main() -> None:
                 except Exception as exc:
                     print(f"[vision error] {exc}", flush=True)
                     reply = "I couldn't analyze your screen right now."
+            if not reply or _CANCEL.is_set():
+                return True
             print_say(reply)
             speak(reply)
             return True
@@ -3320,6 +3354,8 @@ def main() -> None:
                 except Exception as exc:
                     print(f"[vision error] {exc}", flush=True)
                     reply = "I couldn't analyze your screen right now."
+            if not reply or _CANCEL.is_set():
+                return True
             print_say(reply)
             speak(reply)
             return True
@@ -3354,6 +3390,8 @@ def main() -> None:
             if hit:
                 _click(hit[0], hit[1], button=button, times=times)
                 reply = f"Clicked '{hit[2]}'."
+            elif _CANCEL.is_set():
+                return True
             else:
                 reply = f"I can't find '{needle}' on your screen right now."
             print_say(reply)
@@ -5027,6 +5065,9 @@ def main() -> None:
                                 # until the next recording starts
             _speak_abort.clear()  # fresh command cycle — abort only sticks
                                   # until the next recording starts
+            _BARGE.clear()
+            _CANCEL.clear()
+            _ACTIVE_JOBS[:] = [j for j in _ACTIVE_JOBS if j["thread"].is_alive()]
 
             # Key pressed or text submitted — barge in: cut off any
             # speech immediately, then interrupt any agent still working
@@ -5056,6 +5097,7 @@ def main() -> None:
                 job = handle_command(text)
                 if job is not None:
                     jobs.append(job)
+                    _ACTIVE_JOBS.append(job)
                 if quit_requested:
                     try:
                         open(os.path.join(BASE_DIR, r"aegis.stop"), "w").close()
@@ -5068,6 +5110,7 @@ def main() -> None:
             # Wake-armed: "hey aegis" → you spoke a command → a single
             # insert CLICK runs the buffered audio. Works on tap or hold.
             if _ARMED["awaiting"]:
+                _popup_hide()  # kill the popup the instant insert is pressed
                 print(f"[wake] insert while armed: pcm={len(_ARMED['pcm'])} chunks, "
                       f"{_ARMED['until'] - time.time():.1f}s left", flush=True)
             if _ARMED["awaiting"] and _ARMED["pcm"] and time.time() < _ARMED["until"]:
@@ -5096,6 +5139,7 @@ def main() -> None:
                         job = handle_command(text)
                         if job is not None:
                             jobs.append(job)
+                            _ACTIVE_JOBS.append(job)
                         if quit_requested:
                             try:
                                 open(os.path.join(BASE_DIR, r"aegis.stop"), "w").close()
@@ -5146,6 +5190,7 @@ def main() -> None:
             job = handle_command(text)
             if job is not None:
                 jobs.append(job)
+                _ACTIVE_JOBS.append(job)
             if quit_requested:
                 # Tell the watchdog not to restart us
                 try:
