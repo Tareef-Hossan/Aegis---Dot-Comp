@@ -258,7 +258,7 @@ FAST_APPS = {
     "bluestacks": BLUESTACKS,
     "chrome": r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
     "edge": r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
-    "spotify": "spotify:",
+    "spotify": r"C:\Users\HS\AppData\Roaming\Spotify\Spotify.exe",
     "zoom": "zoommtg:",
     "claude": _find_claude_exe(),
     "claude ai": _find_claude_exe(),
