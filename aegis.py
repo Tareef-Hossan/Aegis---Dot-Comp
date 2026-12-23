@@ -956,6 +956,9 @@ def _screenshot() -> str | None:
 # ---------------- Wake word: "hey aegis" popup ----------------
 _POPUP_Q: queue.Queue = queue.Queue()
 _WAKE = {"on": True, "model": None, "thread": None}
+# Armed command: after "hey aegis", the listener keeps capturing the NEXT
+# thing you say — pressing Ctrl+Insert then runs that text instantly.
+_ARMED = {"awaiting": False, "until": 0.0, "pcm": []}
 
 
 def _popup_show() -> None:
@@ -1082,11 +1085,21 @@ def _wake_listener() -> None:
             with sd.RawInputStream(samplerate=SAMPLE_RATE, channels=1,
                                    dtype="int16", blocksize=CHUNK) as stream:
                 while len(frames) < frames_per_chunk:
-                    if not _WAKE["on"] or _RECORDING.is_set() or _SPEAKING_EV.is_set() or _ptt_busy():
+                    # While armed we're EXPECTED to hear the command even
+                    # with insert held — only real recording/TTS pauses us.
+                    ptt_block = _ptt_busy() and not _ARMED["awaiting"]
+                    if not _WAKE["on"] or _RECORDING.is_set() or _SPEAKING_EV.is_set() or ptt_block:
                         frames = []
                         break
                     raw, _ = stream.read(CHUNK)
-                    frames.append(bytes(raw))
+                    b = bytes(raw)
+                    frames.append(b)
+                    # Feed the armed buffer per-chunk so insert press gets
+                    # near-real-time audio (no 3.5s tail loss).
+                    if _ARMED["awaiting"] and time.time() < _ARMED["until"]:
+                        _ARMED["pcm"].append(b)
+                        if len(_ARMED["pcm"]) > 640:  # ~19s cap
+                            del _ARMED["pcm"][:-600]
         except Exception:
             time.sleep(0.5)
             continue
@@ -1094,11 +1107,19 @@ def _wake_listener() -> None:
             # Mic is busy (PTT recording / TTS) — stay closed until it's free
             # instead of churning open/close cycles.
             while (_WAKE["on"] and (_RECORDING.is_set() or
-                   _SPEAKING_EV.is_set() or _ptt_busy())):
+                   _SPEAKING_EV.is_set() or
+                   (_ptt_busy() and not _ARMED["awaiting"]))):
                 time.sleep(0.3)
             continue
+        # Armed: pcm was already fed per-chunk above — just keep looping
+        # (or expire the window). Skip wake transcription entirely.
+        if _ARMED["awaiting"]:
+            if time.time() < _ARMED["until"]:
+                continue
+            _ARMED.update({"awaiting": False, "pcm": []})
         now = time.time()
-        if now < cooldown or _RECORDING.is_set() or _SPEAKING_EV.is_set() or _ptt_busy():
+        ptt_block = _ptt_busy() and not _ARMED["awaiting"]
+        if now < cooldown or _RECORDING.is_set() or _SPEAKING_EV.is_set() or ptt_block:
             continue
         try:
             pcm = np.frombuffer(b"".join(frames), dtype=np.int16).astype(np.float32) / 32768.0
@@ -1106,15 +1127,22 @@ def _wake_listener() -> None:
                                        vad_parameters={"threshold": 0.2},
                                        hotwords="hey aegis hello",
                                        condition_on_previous_text=False)
-            text = " ".join(s.text for s in segs).strip()
+            segs_list = list(segs)
+            text = " ".join(s.text for s in segs_list).strip()
         except Exception:
             continue
         if _wake_hit(text):
             cooldown = time.time() + 12.0
+            _ARMED["until"] = time.time() + 25.0
+            _ARMED["awaiting"] = True
+            _ARMED["pcm"] = []
             print(f"[wake] heard: {text!r}", flush=True)
             _popup_show()
             beep(1568, 0.15, 0.35)
-            threading.Timer(15.0, _popup_hide).start()
+            threading.Timer(25.0, _popup_hide).start()
+            # "hey aegis open spotify" — command spoken in the same breath:
+            # seed the buffer isn't possible retroactively, so just note it —
+            # the next chunk will capture the command naturally.
 
 
 def _ptt_busy() -> bool:
@@ -4740,6 +4768,45 @@ def main() -> None:
                 # Press was latched during processing but keys are already
                 # released — skip the empty beep+record cycle entirely
                 continue
+
+            # Wake-armed: "hey aegis" → you spoke a command → insert runs
+            # the buffered audio through the main transcriber.
+            if _ARMED["awaiting"] and _ARMED["pcm"] and time.time() < _ARMED["until"]:
+                pcm_frames = _ARMED["pcm"]
+                _ARMED.update({"awaiting": False, "until": 0.0, "pcm": []})
+                _popup_hide()
+                buf = io.BytesIO()
+                with wave.open(buf, "wb") as wf:
+                    wf.setnchannels(1)
+                    wf.setsampwidth(2)
+                    wf.setframerate(SAMPLE_RATE)
+                    wf.writeframes(b"".join(pcm_frames))
+                wav = buf.getvalue()
+                if len(wav) >= 8000:
+                    try:
+                        text = correct_with_wordlist(transcribe(wav))
+                    except Exception as exc:
+                        print(f"[wake-stt error] {exc}", flush=True)
+                        text = ""
+                    if text and text.strip(" .,!?;:'\""):
+                        print(f"\n\nYou (wake): {text}", flush=True)
+                        try:
+                            speak("Working on it.")
+                        except Exception:
+                            pass
+                        job = handle_command(text)
+                        if job is not None:
+                            jobs.append(job)
+                        if quit_requested:
+                            try:
+                                open(os.path.join(BASE_DIR, r"aegis.stop"), "w").close()
+                            except OSError:
+                                pass
+                            print("\nGoodbye.", flush=True)
+                            return
+                        continue
+                # Nothing usable heard — fall through to normal record path
+            _ARMED.update({"awaiting": False, "until": 0.0, "pcm": []})
 
             print("\n\nlistening...", flush=True)
             _popup_hide()
