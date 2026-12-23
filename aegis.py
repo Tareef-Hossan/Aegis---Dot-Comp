@@ -601,6 +601,83 @@ _GX_PROFILES_DIR = os.path.join(
 )
 
 
+BT_TOGGLE_PS1 = os.path.join(BASE_DIR, r"bt-toggle.ps1")
+
+
+def _bt_radio(state: str) -> str:
+    """Toggle/query the Bluetooth radio via WinRT Radio API.
+    state: 'On' | 'Off' | 'Query'. Returns script output."""
+    try:
+        r = subprocess.run(
+            ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass",
+             "-File", BT_TOGGLE_PS1, "-State", state],
+            capture_output=True, text=True, timeout=25,
+            creationflags=CREATE_NO_WINDOW)
+        return (r.stdout or "").strip()
+    except Exception as exc:
+        return f"error: {exc}"
+
+
+def _bt_connect_click(dev: str) -> None:
+    """Open Bluetooth settings, OCR the device row, click its Connect button."""
+    try:
+        os.startfile("ms-settings:bluetooth")
+    except OSError:
+        return
+    time.sleep(4.5)
+    global _OCR_ENGINE
+    try:
+        from PIL import ImageGrab
+        import numpy as np
+        from rapidocr_onnxruntime import RapidOCR
+
+        img = ImageGrab.grab()
+        w, _h = img.size
+        scale = min(1.0, 1600 / w)
+        if scale < 1.0:
+            img = img.resize((int(w * scale), int(img.size[1] * scale)))
+        if _OCR_ENGINE is None:
+            _OCR_ENGINE = RapidOCR()
+        result, _ = _OCR_ENGINE(np.array(img))
+        if not result:
+            return
+        items = []
+        for box, text, _score in result:
+            t = (text or "").strip()
+            if not t:
+                continue
+            cx = sum(p[0] for p in box) / 4 / scale
+            cy = sum(p[1] for p in box) / 4 / scale
+            items.append((t, cx, cy))
+        dlow = dev.lower()
+        dev_words = [w2 for w2 in re.split(r"\W+", dlow) if len(w2) > 2]
+        name_hit = None
+        for t, x, y in items:
+            tl = t.lower()
+            if dlow in tl or (dev_words and all(w2 in tl for w2 in dev_words)) or tl in dlow:
+                name_hit = (x, y)
+                break
+        connects = [(t, x, y) for t, x, y in items if t.lower() in ("connect", "connect.", "")]
+        connected = [(t, x, y) for t, x, y in items
+                     if "connected" in t.lower() and (name_hit is None or abs(y - name_hit[1]) < 60)]
+        if connected:
+            print(f"[bt] {dev} already shows connected", flush=True)
+            return
+        if name_hit and connects:
+            # Connect button sits on the same row, to the right of the name
+            same_row = [c for c in connects if abs(c[2] - name_hit[1]) < 50 and c[1] > name_hit[0]]
+            pick = same_row[0] if same_row else min(connects, key=lambda c: abs(c[2] - name_hit[1]))
+        elif connects:
+            pick = connects[0]
+        else:
+            print("[bt] no Connect button found on settings page", flush=True)
+            return
+        _click(pick[1], pick[2])
+        print(f"[bt] clicked Connect for {dev}", flush=True)
+    except Exception as exc:
+        print(f"[bt connect error] {exc}", flush=True)
+
+
 def _gx_profiles() -> dict:
     """{station_name_lower: profile_id} from Opera GX side profiles."""
     out = {}
@@ -2665,12 +2742,15 @@ def main() -> None:
             dev = re.sub(r"\b(bluetooth|device)\b\s*$", "", dev).strip()
             if dev:
                 found = _bt_paired(dev)
+                _bt_radio("On")  # make sure the radio is on first
                 try:
                     os.startfile("ms-settings:bluetooth")
                 except OSError:
                     pass
+                target_dev = found or dev
+                threading.Thread(target=_bt_connect_click, args=(target_dev,), daemon=True).start()
                 if found:
-                    reply = f"{found} is paired — I opened Bluetooth settings. Make sure it's powered on and in range, then click Connect."
+                    reply = f"Connecting {found} — I opened Bluetooth settings and I'm clicking Connect for you."
                 else:
                     reply = f"I don't see {dev} paired yet — I opened Bluetooth settings so you can pair it."
                 print_say(reply)
@@ -2678,8 +2758,18 @@ def main() -> None:
                 return True
 
         if re.fullmatch(r"(?:please\s+)?(?:(?:is\s+)?bluetooth\s+(?:on|off|status)|(?:turn|switch|set)\s+(?:on\s+|off\s+)?bluetooth(?:\s+(?:on|off))?|(?:turn|switch)\s+(?:on|off)\s+bluetooth|(?:enable|disable)\s+bluetooth)", t):
-            os.startfile("ms-settings:bluetooth")
-            reply = "I opened Bluetooth settings — Windows doesn't let me toggle it directly."
+            want_off = bool(re.search(r"\b(off|disable|down)\b", t))
+            is_query = bool(re.search(r"\b(status|is|state)\b", t)) and not want_off
+            if want_off:
+                res = _bt_radio("Off")
+                reply = "Bluetooth is off." if "OK" in res or "NOCHANGE" in res else f"Couldn't toggle Bluetooth ({res or 'no response'})."
+            elif is_query:
+                res = _bt_radio("Query")
+                state = "on" if re.search(r":On", res or "") else ("off" if re.search(r":Off", res or "") else "unknown")
+                reply = f"Bluetooth is {state}."
+            else:
+                res = _bt_radio("On")
+                reply = "Bluetooth is on." if "OK" in res or "NOCHANGE" in res else f"Couldn't toggle Bluetooth ({res or 'no response'})."
             print_say(reply)
             speak(reply)
             return True
