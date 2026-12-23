@@ -2298,19 +2298,29 @@ def _screen_pos_desc(x: float, y: float) -> str:
 # ---------------- Vision: screen understanding via local VLM ----------------
 _VLM_MODEL = "qwen2.5vl:3b"
 _VLM_TIMEOUT = 240
+_VLM_RESOLVED = {"name": None}
 
 
 def _vlm_available() -> bool:
+    """True if a qwen2.5vl tag is installed; caches the exact tag name."""
+    if _VLM_RESOLVED["name"]:
+        return True
     try:
         import json
         import urllib.request
         tags = json.loads(urllib.request.urlopen(
             "http://localhost:11434/api/tags", timeout=3))
         names = [m.get("name", "") for m in tags.get("models", [])]
-        return any(n == _VLM_MODEL or n.split(":")[0] == _VLM_MODEL.split(":")[0]
-                   for n in names)
+        exact = _VLM_MODEL if _VLM_MODEL in names else None
+        prefix = _VLM_MODEL.split(":")[0]
+        pick = exact or next((n for n in names
+                              if n.split(":")[0] == prefix), None)
+        if pick:
+            _VLM_RESOLVED["name"] = pick
+            return True
     except Exception:
-        return False
+        pass
+    return False
 
 
 def _screen_grab(max_w: int = 1280):
@@ -2337,9 +2347,10 @@ def _vlm_ask(prompt: str, image=None, max_tokens: int = 300) -> str:
     import json
     import urllib.request
     payload = {
-        "model": _VLM_MODEL,
+        "model": _VLM_RESOLVED["name"] or _VLM_MODEL,
         "prompt": prompt,
         "stream": False,
+        "keep_alive": "20m",
         "options": {"temperature": 0.2, "num_predict": max_tokens},
     }
     if image is not None:
@@ -2380,18 +2391,18 @@ def _vision_locate(target: str):
     step = max(8, int(step_screen * scale))
     draw = ImageDraw.Draw(img)
     try:
-        font = ImageFont.truetype("C:/Windows/Fonts/consola.ttf", 13)
+        font = ImageFont.truetype("C:/Windows/Fonts/consola.ttf", 16)
     except OSError:
         font = ImageFont.load_default()
     w, h = img.size
     for x in range(0, w, step):
-        draw.line([(x, 0), (x, h)], fill=(255, 60, 60), width=1)
+        draw.line([(x, 0), (x, h)], fill=(255, 60, 60), width=2)
         sx = int(x / scale)
-        draw.text((x + 2, 2), str(sx), font=font, fill=(255, 80, 80))
+        draw.text((x + 3, 3), str(sx), font=font, fill=(255, 80, 80))
     for y in range(0, h, step):
-        draw.line([(0, y), (w, y)], fill=(255, 60, 60), width=1)
+        draw.line([(0, y), (w, y)], fill=(255, 60, 60), width=2)
         sy = int(y / scale)
-        draw.text((2, y + 2), str(sy), font=font, fill=(255, 80, 80))
+        draw.text((3, y + 3), str(sy), font=font, fill=(255, 80, 80))
     prompt = (
         "This screenshot has a red coordinate grid; line labels are screen "
         "pixel positions. Find the UI element described as: "
