@@ -1158,7 +1158,7 @@ def _wake_listener() -> None:
             print(f"[wake] heard: {text!r}", flush=True)
             _popup_show()
             beep(1568, 0.15, 0.35)
-            threading.Timer(25.0, _popup_hide).start()
+            threading.Timer(15.0, _popup_hide).start()
             # "hey aegis open spotify" — command spoken in the same breath:
             # seed the buffer isn't possible retroactively, so just note it —
             # the next chunk will capture the command naturally.
@@ -4825,9 +4825,7 @@ def main() -> None:
                         text = ""
                     if text and text.strip(" .,!?;:'\""):
                         print(f"\n\nYou (wake): {text}", flush=True)
-                        _popup_show()
-                        _popup_text(f"Heard: {text}")
-                        threading.Timer(12.0, _popup_hide).start()
+                        _popup_hide()
                         try:
                             speak("Working on it.")
                         except Exception:
@@ -4881,9 +4879,6 @@ def main() -> None:
                     pass
                 continue
             text = correct_with_wordlist(text)
-            _popup_show()
-            _popup_text(f"Heard: {text}")
-            threading.Timer(10.0, _popup_hide).start()
 
             job = handle_command(text)
             if job is not None:
