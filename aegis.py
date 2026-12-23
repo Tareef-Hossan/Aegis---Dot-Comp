@@ -703,6 +703,380 @@ _GX_PROFILES_DIR = os.path.join(
 BT_TOGGLE_PS1 = os.path.join(BASE_DIR, r"bt-toggle.ps1")
 
 
+# ---------------- Timers / notes / macros / files ----------------
+NOTES_PATH = os.path.join(BASE_DIR, r"aegis-notes.txt")
+MACROS_PATH = os.path.join(BASE_DIR, r"aegis-macros.txt")
+TIMERS: list = []
+_STOPWATCH: dict = {}
+_MACRO_DEPTH = 0
+_SPEAK_FN = None  # set inside main() once speak() exists
+_RECORDING = threading.Event()
+_SPEAKING_EV = threading.Event()
+
+
+def _say(text: str) -> None:
+    print_say(text)
+    fn = _SPEAK_FN
+    if fn:
+        try:
+            fn(text)
+        except Exception:
+            pass
+
+
+_NUM_WORDS = {"zero": 0, "one": 1, "a": 1, "an": 1, "two": 2, "three": 3,
+              "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8,
+              "nine": 9, "ten": 10, "eleven": 11, "twelve": 12,
+              "thirteen": 13, "fourteen": 14, "fifteen": 15, "sixteen": 16,
+              "seventeen": 17, "eighteen": 18, "nineteen": 19, "twenty": 20,
+              "thirty": 30, "forty": 40, "fifty": 50, "sixty": 60,
+              "seventy": 70, "eighty": 80, "ninety": 90, "hundred": 100}
+
+
+def _spoken_num(text: str):
+    total = 0
+    for w in text.split():
+        if w.isdigit():
+            total += int(w)
+        elif w in _NUM_WORDS:
+            total += _NUM_WORDS[w]
+        else:
+            return None
+    return total if total > 0 else None
+
+
+def _notes_add(text: str) -> None:
+    with open(NOTES_PATH, "a", encoding="utf-8") as f:
+        f.write(f"{datetime.now():%Y-%m-%d %H:%M} — {text}\n")
+
+
+def _notes_list() -> list:
+    try:
+        with open(NOTES_PATH, encoding="utf-8") as f:
+            return [ln.strip() for ln in f if ln.strip()]
+    except OSError:
+        return []
+
+
+def _macros_load() -> dict:
+    out = {}
+    try:
+        with open(MACROS_PATH, encoding="utf-8") as f:
+            for ln in f:
+                ln = ln.rstrip("\n")
+                if "=" in ln:
+                    k, v = ln.split("=", 1)
+                    out[k.strip().lower()] = v.strip()
+    except OSError:
+        pass
+    return out
+
+
+def _macros_save(d: dict) -> None:
+    with open(MACROS_PATH, "w", encoding="utf-8") as f:
+        for k, v in d.items():
+            f.write(f"{k}={v}\n")
+
+
+def _find_user_file(query: str) -> str | None:
+    """Search Desktop/Documents/Downloads/Pictures for a filename fragment."""
+    q = query.lower().strip()
+    roots = []
+    for env in ("USERPROFILE",):
+        base = os.environ.get(env, "")
+        if base:
+            roots += [os.path.join(base, d) for d in
+                      ("Desktop", "Documents", "Downloads", "Pictures")]
+    best = None
+    for root in roots:
+        if not os.path.isdir(root):
+            continue
+        for dirpath, _dirs, files in os.walk(root):
+            # prune deep/system dirs to stay fast
+            depth = dirpath[len(root):].count(os.sep)
+            if depth > 6:
+                _dirs[:] = []
+                continue
+            for fn in files:
+                low = fn.lower()
+                if q in low or q in os.path.splitext(low)[0]:
+                    p = os.path.join(dirpath, fn)
+                    # prefer shallowest + shortest name
+                    score = (depth, len(p))
+                    if best is None or score < best[0]:
+                        best = (score, p)
+            if best is not None and best[0][0] == 0:
+                break
+    return best[1] if best else None
+
+
+def _known_folder(name: str) -> str | None:
+    return {
+        "desktop": "shell:Desktop", "documents": "shell:Personal",
+        "downloads": "shell:Downloads", "pictures": "shell:My Pictures",
+        "music": "shell:My Music", "videos": "shell:My Video",
+    }.get(name)
+
+
+# ---------------- Window management (ctypes, no pywin32) ----------------
+WM_CLOSE = 0x0010
+SW_MINIMIZE, SW_MAXIMIZE, SW_RESTORE = 6, 3, 9
+
+
+def _fg_hwnd() -> int:
+    return _u32.GetForegroundWindow()
+
+
+def _win_title(hwnd: int) -> str:
+    buf = ctypes.create_unicode_buffer(512)
+    _u32.GetWindowTextW(hwnd, buf, 512)
+    return buf.value
+
+
+def _fg_title() -> str:
+    return _win_title(_fg_hwnd())
+
+
+def _win_list() -> list:
+    out = []
+    WNDENUM = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
+
+    def _cb(hwnd, _lp):
+        if _u32.IsWindowVisible(hwnd):
+            t = _win_title(hwnd)
+            if t.strip():
+                out.append((hwnd, t))
+        return True
+
+    _u32.EnumWindows(WNDENUM(_cb), 0)
+    return out
+
+
+def _focus_hwnd(hwnd: int) -> bool:
+    if _u32.IsIconic(hwnd):
+        _u32.ShowWindowAsync(hwnd, SW_RESTORE)
+    cur = _u32.GetForegroundWindow()
+    if cur == hwnd:
+        return True
+    fg_tid = _u32.GetWindowThreadProcessId(cur, None)
+    my_tid = _u32.GetWindowThreadProcessId(hwnd, None)
+    _u32.AttachThreadInput(my_tid, fg_tid, True)
+    _u32.keybd_event(0x12, 0, 0, 0)  # ALT unlocks SetForegroundWindow
+    _u32.keybd_event(0x12, 0, KEYEVENTF_KEYUP, 0)
+    ok = bool(_u32.SetForegroundWindow(hwnd))
+    _u32.AttachThreadInput(my_tid, fg_tid, False)
+    return ok
+
+
+def _switch_to_window(fragment: str) -> str | None:
+    frag = fragment.lower()
+    for hwnd, title in _win_list():
+        if frag in title.lower():
+            if _focus_hwnd(hwnd):
+                return title
+    return None
+
+
+def _clipboard_get() -> str:
+    try:
+        r = subprocess.run(
+            ["powershell", "-NoProfile", "-Command", "Get-Clipboard -Raw"],
+            capture_output=True, text=True, timeout=8,
+            creationflags=CREATE_NO_WINDOW)
+        return (r.stdout or "").strip()
+    except Exception:
+        return ""
+
+
+# ---------------- Weather / stats / DND / screenshot ----------------
+def _weather(city: str = "") -> str:
+    import urllib.request
+    url = "https://wttr.in/" + (urllib.parse.quote(city) if city else "") + "?format=j1"
+    try:
+        import json as _json
+        req = urllib.request.Request(url, headers={"User-Agent": "curl/8"})
+        with urllib.request.urlopen(req, timeout=12) as r:
+            data = _json.loads(r.read().decode("utf-8", "replace"))
+        cur = data["current_condition"][0]
+        desc = cur.get("weatherDesc", [{}])[0].get("value", "unknown")
+        area = data.get("nearest_area", [{}])[0].get("areaName", [{}])[0].get("value", city or "your area")
+        return (f"{area}: {desc}, {cur.get('temp_C','?')} degrees, "
+                f"feels like {cur.get('FeelsLikeC','?')}. "
+                f"Humidity {cur.get('humidity','?')} percent, "
+                f"wind {cur.get('windspeedKmph','?')} kilometers per hour.")
+    except Exception as exc:
+        return f"I couldn't get the weather ({exc})."
+
+
+def _pc_stats() -> str:
+    try:
+        import psutil
+        cpu = psutil.cpu_percent(interval=0.4)
+        mem = psutil.virtual_memory().percent
+        disk = psutil.disk_usage("C:\\").percent
+        parts = [f"CPU at {cpu:.0f} percent", f"memory at {mem:.0f} percent",
+                 f"C drive at {disk:.0f} percent used"]
+        bat = psutil.sensors_battery()
+        if bat is not None:
+            parts.append(f"battery at {bat.percent:.0f} percent" +
+                         (" and charging" if bat.power_plugged else " and discharging"))
+        else:
+            parts.append("no battery detected")
+        return ". ".join(parts) + "."
+    except Exception as exc:
+        return f"I couldn't read system stats ({exc})."
+
+
+def _dnd_set(on: bool) -> bool:
+    try:
+        import winreg
+        key = winreg.OpenKey(
+            winreg.HKEY_CURRENT_USER,
+            r"SOFTWARE\Microsoft\Windows\CurrentVersion\PushNotifications",
+            0, winreg.KEY_SET_VALUE)
+        winreg.SetValueEx(key, "ToastEnabled", 0, winreg.REG_DWORD, 0 if on else 1)
+        winreg.CloseKey(key)
+        return True
+    except Exception:
+        return False
+
+
+def _screenshot() -> str | None:
+    try:
+        from PIL import ImageGrab
+        d = os.path.join(BASE_DIR, r"screenshots")
+        os.makedirs(d, exist_ok=True)
+        p = os.path.join(d, datetime.now().strftime("aegis_%Y%m%d_%H%M%S.png"))
+        ImageGrab.grab().save(p)
+        return p
+    except Exception:
+        return None
+
+
+# ---------------- Wake word: "hey aegis" popup ----------------
+_POPUP_Q: queue.Queue = queue.Queue()
+_WAKE = {"on": True, "model": None, "thread": None}
+
+
+def _popup_show() -> None:
+    try:
+        _POPUP_Q.put_nowait("show")
+    except Exception:
+        pass
+
+
+def _popup_hide() -> None:
+    try:
+        _POPUP_Q.put_nowait("hide")
+    except Exception:
+        pass
+
+
+def _popup_thread() -> None:
+    try:
+        import tkinter as tk
+        root = tk.Tk()
+        root.overrideredirect(True)
+        root.attributes("-topmost", True)
+        root.configure(bg="#0d1117")
+        lbl = tk.Label(root, text="Aegis is listening — hold Ctrl+Insert",
+                       fg="#e6edf3", bg="#0d1117",
+                       font=("Segoe UI", 11, "bold"), padx=18, pady=10)
+        lbl.pack()
+        sw, sh = root.winfo_screenwidth(), root.winfo_screenheight() - 120
+        root.geometry(f"+{sw//2}+{sh}")
+        root.withdraw()
+        visible = {"v": False}
+
+        def place():
+            root.update_idletasks()
+            w = root.winfo_width()
+            root.geometry(f"+{(sw - w)//2}+{sh}")
+
+        place()
+
+        def pulse(n=0):
+            if visible["v"]:
+                shade = "#0d1117" if n % 2 == 0 else "#161b22"
+                root.configure(bg=shade)
+                lbl.configure(bg=shade)
+                root.after(600, lambda: pulse(n + 1))
+
+        def drain():
+            try:
+                while True:
+                    cmd = _POPUP_Q.get_nowait()
+                    if cmd == "show" and not visible["v"]:
+                        visible["v"] = True
+                        place()
+                        root.deiconify()
+                        pulse(0)
+                    elif cmd == "hide" and visible["v"]:
+                        visible["v"] = False
+                        root.withdraw()
+            except queue.Empty:
+                pass
+            root.after(120, drain)
+
+        drain()
+        root.mainloop()
+    except Exception as exc:
+        print(f"[popup error] {exc}", flush=True)
+
+
+def _wake_listener() -> None:
+    """Background: transcribe mic in 3s chunks with a tiny Whisper model;
+    on 'hey/hello aegis' show the Siri-style popup."""
+    global _WAKE
+    try:
+        from faster_whisper import WhisperModel
+        model = WhisperModel("tiny", device="cpu", compute_type="int8")
+        _WAKE["model"] = model
+        print("[wake] listener model ready", flush=True)
+    except Exception as exc:
+        print(f"[wake] model load failed: {exc}", flush=True)
+        return
+    wake_re = re.compile(r"\b(?:hey|hello|ok|okay|hi|yo)\s+aegis\b|\baegis\b", re.I)
+    frames_per_chunk = int(3.0 * SAMPLE_RATE / CHUNK)
+    cooldown = 0.0
+    with sd.RawInputStream(samplerate=SAMPLE_RATE, channels=1,
+                           dtype="int16", blocksize=CHUNK) as stream:
+        while True:
+            time.sleep(0.05 if not _WAKE["on"] else 0)
+            if not _WAKE["on"]:
+                time.sleep(1.0)
+                continue
+            if _RECORDING.is_set() or _SPEAKING_EV.is_set() or _ptt_busy():
+                continue
+            try:
+                frames = []
+                for _ in range(frames_per_chunk):
+                    raw, _ = stream.read(CHUNK)
+                    frames.append(bytes(raw))
+                pcm = np.frombuffer(b"".join(frames), dtype=np.int16).astype(np.float32) / 32768.0
+                segs, _ = model.transcribe(pcm, beam_size=1, vad_filter=True,
+                                           condition_on_previous_text=False)
+                text = " ".join(s.text for s in segs).strip()
+            except Exception:
+                continue
+            now = time.time()
+            if now < cooldown:
+                continue
+            if text and wake_re.search(text):
+                cooldown = now + 15.0
+                print(f"[wake] heard: {text!r}", flush=True)
+                _popup_show()
+                beep(1568, 0.15, 0.35)
+                threading.Timer(15.0, _popup_hide).start()
+
+
+def _ptt_busy() -> bool:
+    try:
+        return bool(_u32.GetAsyncKeyState(VK_INSERT) & 0x8000)
+    except Exception:
+        return False
+
+
 def _bt_radio(state: str) -> str:
     """Toggle/query the Bluetooth radio via WinRT Radio API.
     state: 'On' | 'Off' | 'Query'. Returns script output."""
@@ -1491,18 +1865,22 @@ def record_while_held() -> bytes:
     max_chunks = int(MAX_SECONDS * chunks_per_second)
     up_count = 0
 
-    with sd.RawInputStream(
-        samplerate=SAMPLE_RATE, channels=1, dtype="int16", blocksize=CHUNK
-    ) as stream:
-        for _ in range(max_chunks):
-            raw, _ = stream.read(CHUNK)
-            frames.append(bytes(raw))
-            if ptt_down():
-                up_count = 0
-            else:
-                up_count += 1
-                if up_count >= 5:  # ~150ms of key-up = real release;
-                    break           # injected Ctrl keystrokes can't cut it
+    _RECORDING.set()
+    try:
+        with sd.RawInputStream(
+            samplerate=SAMPLE_RATE, channels=1, dtype="int16", blocksize=CHUNK
+        ) as stream:
+            for _ in range(max_chunks):
+                raw, _ = stream.read(CHUNK)
+                frames.append(bytes(raw))
+                if ptt_down():
+                    up_count = 0
+                else:
+                    up_count += 1
+                    if up_count >= 5:  # ~150ms of key-up = real release;
+                        break           # injected Ctrl keystrokes can't cut it
+    finally:
+        _RECORDING.clear()
 
     buf = io.BytesIO()
     with wave.open(buf, "wb") as wf:
@@ -2397,18 +2775,24 @@ def main() -> None:
 
     threading.Thread(target=_hotkey_listener, daemon=True).start()
     threading.Thread(target=_autoallow_loop, daemon=True).start()
+    threading.Thread(target=_popup_thread, daemon=True).start()
+    threading.Thread(target=_wake_listener, daemon=True).start()
 
     def speak(text: str) -> None:
         with _speak_lock:
             _speak_inner(text)
 
     def _speak_inner(text: str) -> None:
+        global _SPEAK_FN
+        _SPEAK_FN = speak
         _work_beep_stop.set()
         _speaking.set()
+        _SPEAKING_EV.set()
         try:
             _speak_do(text)
         finally:
             _speaking.clear()
+            _SPEAKING_EV.clear()
 
     def _speak_do(text: str) -> None:
         if _speak_abort.is_set():
@@ -2526,6 +2910,22 @@ def main() -> None:
         # ("Open, Opera" -> "open opera")
         t = re.sub(r"[^\w\s']", " ", text.lower())
         t = re.sub(r"\s+", " ", t).strip()
+
+        # --- Macro expansion: voice-defined shortcuts run their command ---
+        global _MACRO_DEPTH
+        if _MACRO_DEPTH < 3 and t:
+            _cmd = _macros_load().get(t)
+            if _cmd:
+                _MACRO_DEPTH += 1
+                try:
+                    if handle_fast(_cmd):
+                        return True
+                    reply = f"Macro '{t}' points to '{_cmd}' which isn't a built-in command."
+                finally:
+                    _MACRO_DEPTH -= 1
+                print_say(reply)
+                speak(reply)
+                return True
 
         if t in STOP_PHRASES or t.startswith(("aegis stop", "aegis sleep", "aegis shutdown")):
             print_say("Going to sleep. Hold Ctrl+Insert anytime.")
@@ -2926,6 +3326,314 @@ def main() -> None:
             if spk:
                 parts.append("Speakers: " + ", ".join(n.split(" (")[0] for n in spk[:5]))
             reply = ". ".join(parts) if parts else "I don't see any audio devices."
+            print_say(reply)
+            speak(reply)
+            return True
+
+        # --- Timer: "set a timer for 10 minutes" / "10 minute timer" ---
+        m = re.search(r"^(?:please\s+)?(?:set\s+|start\s+)?(?:a\s+|the\s+)?timer\s+(?:for\s+)?(.+?)\s*$", t) or \
+            re.search(r"^(.+?)\s+(?:timer|alarm|reminder)\s*$", t)
+        if m and re.search(r"\b(?:timer|alarm|reminder)\b", t):
+            tail = m.group(1).strip()
+            dur_m = re.search(r"(.+?)\s*(minutes?|mins?|seconds?|secs?|hours?|hrs?)\b", tail)
+            if dur_m:
+                num = _spoken_num(dur_m.group(1).strip())
+                unit = dur_m.group(2)
+                if num is not None:
+                    secs = num * (3600 if unit.startswith("h") else 60 if unit.startswith("m") else 1)
+                    label = tail[:dur_m.start()].strip(" for")
+                    def _fire(lbl=label, s=secs):
+                        try:
+                            beep(1200, 0.3, 0.5)
+                            time.sleep(0.15)
+                            beep(1200, 0.3, 0.5)
+                        except Exception:
+                            pass
+                        _say(f"Time's up{f' for {lbl}' if lbl else ''}.")
+                    tm = threading.Timer(secs, _fire)
+                    tm.daemon = True
+                    tm.start()
+                    TIMERS.append(tm)
+                    reply = f"Timer set for {num} {unit.rstrip('s')}s" + (f", {label}." if label else ".")
+                    print_say(reply)
+                    speak(reply)
+                    return True
+
+        if re.fullmatch(r"(?:please\s+)?(?:cancel|stop|clear|delete|turn\s+off)\s+(?:the\s+|my\s+|all\s+)?(?:timers?|alarms?|reminders?)", t):
+            n = 0
+            for tm in TIMERS:
+                try:
+                    tm.cancel()
+                    n += 1
+                except Exception:
+                    pass
+            TIMERS.clear()
+            reply = f"Cancelled {n} timer{'s' if n != 1 else ''}." if n else "No timers running."
+            print_say(reply)
+            speak(reply)
+            return True
+
+        # --- Stopwatch: "start stopwatch" / "stop stopwatch" ---
+        if re.fullmatch(r"(?:please\s+)?(?:start|begin|go)\s+(?:the\s+|my\s+)?stopwatch", t):
+            _STOPWATCH["t"] = time.time()
+            reply = "Stopwatch started."
+            print_say(reply)
+            speak(reply)
+            return True
+        if re.fullmatch(r"(?:please\s+)?(?:stop|check|read|what'?s|how long)\s+(?:the\s+|my\s+)?stopwatch", t) or \
+           re.fullmatch(r"(?:please\s+)?how long has (?:the\s+|my\s+)?stopwatch been running", t):
+            if "t" in _STOPWATCH:
+                el = time.time() - _STOPWATCH["t"]
+                mnt, sec = divmod(int(el), 60)
+                reply = f"Stopwatch shows {mnt} minutes and {sec} seconds."
+                if re.match(r"^.*stop", t):
+                    _STOPWATCH.clear()
+                    reply += " Stopped."
+            else:
+                reply = "The stopwatch isn't running. Say 'start stopwatch' first."
+            print_say(reply)
+            speak(reply)
+            return True
+
+        # --- Clipboard: "copy that" / "paste" / "what's on my clipboard" ---
+        if re.fullmatch(r"(?:please\s+)?(?:copy|copy\s+that|copy\s+it|copy\s+this)", t):
+            combo([0x11], 0x43)  # Ctrl+C
+            reply = "Copied."
+            print_say(reply)
+            speak(reply)
+            return True
+        if re.fullmatch(r"(?:please\s+)?(?:paste|paste\s+that|paste\s+it|paste\s+this)", t):
+            combo([0x11], 0x56)  # Ctrl+V
+            reply = "Pasted."
+            print_say(reply)
+            speak(reply)
+            return True
+        if re.search(r"\bclipboard\b", t) and re.search(r"\b(?:what|read|show|tell|check|clear|empty)\b", t):
+            if re.search(r"\b(?:clear|empty)\b", t):
+                _set_clipboard("")
+                reply = "Clipboard cleared."
+            else:
+                clip = _clipboard_get()
+                if clip:
+                    short = clip if len(clip) <= 200 else clip[:200] + "..."
+                    reply = f"Your clipboard says: {short}"
+                else:
+                    reply = "Your clipboard is empty."
+            print_say(reply)
+            speak(reply)
+            return True
+
+        # --- Notes: "take a note X" / "jot down X" / "my notes" ---
+        m = re.match(r"^(?:please\s+)?(?:take\s+a\s+note|make\s+a\s+note|jot\s+down|add\s+(?:a\s+)?note|note\s+down|note\s+that|note\s+to\s+self|leave\s+(?:a\s+)?note)\s*(?:that\s+|to\s+buy\s+|to\s+do\s+)?(.+?)\s*$", t)
+        if m and m.group(1).strip():
+            _notes_add(m.group(1).strip())
+            reply = "Noted."
+            print_say(reply)
+            speak(reply)
+            return True
+        if re.fullmatch(r"(?:please\s+)?(?:read|what are|show|list|tell me)\s+(?:me\s+)?(?:my\s+|the\s+)?notes?|(?:please\s+)?my notes", t):
+            notes = _notes_list()
+            if notes:
+                shown = "; ".join(n.split("—", 1)[-1].strip() for n in notes[-10:])
+                reply = f"You have {len(notes)} notes: {shown}."
+            else:
+                reply = "No notes yet. Say 'take a note' followed by what to remember."
+            print_say(reply)
+            speak(reply)
+            return True
+        if re.fullmatch(r"(?:please\s+)?(?:clear|delete|erase)\s+(?:my\s+|all\s+)?notes?", t):
+            try:
+                open(NOTES_PATH, "w").close()
+            except OSError:
+                pass
+            reply = "Notes cleared."
+            print_say(reply)
+            speak(reply)
+            return True
+
+        # --- Files/folders: "open downloads folder" / "find my resume" ---
+        m = re.match(r"^(?:please\s+)?open\s+(?:my\s+|the\s+)?(desktop|documents?|downloads?|pictures?|photos?|music|videos?)\s*(folder|directory)?\s*$", t)
+        if m and (m.group(2) or m.group(1) in ("desktop", "document", "documents", "download", "downloads")):
+            folder = {"document": "documents", "documents": "documents",
+                      "download": "downloads", "downloads": "downloads",
+                      "photo": "pictures", "photos": "pictures",
+                      "picture": "pictures", "pictures": "pictures",
+                      "video": "videos", "videos": "videos"}.get(m.group(1), m.group(1))
+            uri = _known_folder(folder)
+            if uri:
+                os.startfile(uri)
+                reply = f"Opened your {folder} folder."
+            else:
+                reply = f"I don't know a {folder} folder."
+            print_say(reply)
+            speak(reply)
+            return True
+        m = re.match(r"^(?:please\s+)?(?:find|locate|search(?:\s+my\s+(?:pc|computer))?\s+for|where\s+is|where\s+are)\s+(?:my\s+|the\s+)?(.+?)\s*$", t)
+        if m and re.search(r"\b(?:file|document|resume|photo|picture|song|video|folder|pdf|notes?)\b", t + " " + m.group(1)):
+            q = m.group(1).strip()
+            q = re.sub(r"\s+(?:file|document|folder)$", "", q).strip()
+            path = _find_user_file(q)
+            if path:
+                os.startfile(path)
+                reply = f"Found it — {os.path.basename(path)}. Opening it now."
+            else:
+                reply = f"I couldn't find {q} on your PC."
+            print_say(reply)
+            speak(reply)
+            return True
+
+        # --- Window management ---
+        if re.fullmatch(r"(?:please\s+)?minimi[sz]e\s+(?:the\s+|my\s+)?(?:window|app|program)", t):
+            _u32.ShowWindow(_fg_hwnd(), SW_MINIMIZE)
+            reply = "Window minimized."
+            print_say(reply)
+            speak(reply)
+            return True
+        if re.fullmatch(r"(?:please\s+)?(?:maximi[sz]e|full\s*screen)\s+(?:the\s+|my\s+)?(?:window|app|program)", t):
+            _u32.ShowWindow(_fg_hwnd(), SW_MAXIMIZE)
+            reply = "Window maximized."
+            print_say(reply)
+            speak(reply)
+            return True
+        if re.fullmatch(r"(?:please\s+)?(?:restore|unmaximize|exit\s+full\s*screen)\s+(?:the\s+|my\s+)?(?:window|app|program)", t):
+            _u32.ShowWindow(_fg_hwnd(), SW_RESTORE)
+            reply = "Window restored."
+            print_say(reply)
+            speak(reply)
+            return True
+        if re.fullmatch(r"(?:please\s+)?close\s+(?:the\s+|my\s+)?tab\b.*", t):
+            combo([0x11], 0x57)  # Ctrl+W — closes the tab, not the app
+            reply = "Tab close sent."
+            print_say(reply)
+            speak(reply)
+            return True
+        if re.fullmatch(r"(?:please\s+)?close\s+(?:the\s+|my\s+)?(?:window|app|program)\b.*", t):
+            _u32.PostMessageW(_fg_hwnd(), WM_CLOSE, 0, 0)
+            reply = "Close request sent."
+            print_say(reply)
+            speak(reply)
+            return True
+        if re.fullmatch(r"(?:please\s+)?(?:next|previous|last)\s+(?:window|app)", t) or \
+           re.fullmatch(r"(?:please\s+)?alt\s*tab", t):
+            if "previous" in t or "last" in t:
+                combo([0x12, 0x10], 0x09)  # Alt+Shift+Tab
+            else:
+                combo([0x12], 0x09)  # Alt+Tab
+            reply = "Done."
+            print_say(reply)
+            speak(reply)
+            return True
+        m = re.match(r"^(?:please\s+)?(?:switch\s+to|focus|bring\s+up|go\s+to|jump\s+to)\s+(?:the\s+|my\s+)?(?:window\s+)?(?:titled\s+|called\s+)?(.+?)\s*$", t)
+        if m and re.search(r"\bwindow\b|\btitled\b|\bcalled\b", t):
+            frag = re.sub(r"\s*(?:window|titled|called)\s*$", "", m.group(1)).strip()
+            title = _switch_to_window(frag)
+            reply = f"Switched to {title}." if title else f"I couldn't find a window matching {frag}."
+            print_say(reply)
+            speak(reply)
+            return True
+
+        # --- What's playing / now playing ---
+        if re.fullmatch(r"(?:please\s+)?(?:what'?s|what is|whats)\s+(?:playing|on|this song|this video|the song|the video)|now playing|what am i (?:listening|watching) to|what song is (?:this|playing)", t):
+            title = _fg_title()
+            title = re.sub(r"\s*[-–—]\s*(YouTube|Spotify|Chrome|Opera|Netflix|Google Chrome.*|Microsoft Edge.*)$", "", title).strip()
+            reply = f"Now playing: {title}." if title else "I can't tell what's playing — the window has no title."
+            print_say(reply)
+            speak(reply)
+            return True
+
+        # --- PC stats / battery ---
+        if re.fullmatch(r"(?:please\s+)?(?:how'?s|how is|what'?s|check|show|give me|read)\s+(?:my\s+|the\s+)?(?:pc|computer|system|laptop|stats?|status|cpu|memory|ram|disk|battery)(?:\s+(?:usage|status|level|health|space|percent))?|(?:please\s+)?(?:pc|computer|system)\s+(?:stats|status|health)|battery (?:status|level|percent|life)|(?:cpu|memory|ram|disk)\s+(?:usage|status|space)", t):
+            reply = _pc_stats()
+            print_say(reply)
+            speak(reply)
+            return True
+
+        # --- Weather ---
+        m = re.match(r"^(?:please\s+)?(?:what'?s|what is|how'?s|tell me|check|get)\s+(?:the\s+)?weather(?:\s+(?:in|for|at|of)\s+(.+?))?\s*$", t) or \
+            re.match(r"^(?:please\s+)?weather(?:\s+(?:in|for|at|of)\s+(.+?))?\s*$", t)
+        if m:
+            reply = _weather((m.group(1) or "").strip())
+            print_say(reply)
+            speak(reply)
+            return True
+
+        # --- Screenshot ---
+        if re.fullmatch(r"(?:please\s+)?(?:take|snap|capture)\s+(?:a\s+|the\s+)?(?:screen\s*shot|screen\s*cap|screenshot)", t) or \
+           re.fullmatch(r"(?:please\s+)?screenshot", t):
+            p = _screenshot()
+            if p:
+                os.startfile(p)
+                reply = f"Screenshot saved and opened — {os.path.basename(p)}."
+            else:
+                reply = "I couldn't take the screenshot."
+            print_say(reply)
+            speak(reply)
+            return True
+
+        # --- Do Not Disturb ---
+        m = re.fullmatch(r"(?:please\s+)?(?:turn|switch|set|enable|disable|activate|deactivate)?\s*(?:on\s+|off\s+)?do\s*not\s*disturb(?:\s+(?:on|off))?|(?:please\s+)?(?:enable|disable|activate|deactivate|turn\s+on|turn\s+off|switch\s+on|switch\s+off)\s+do\s*not\s*disturb|quiet\s+(?:mode|hours)\s+(?:on|off)", t)
+        if m:
+            want_on = not re.search(r"\b(off|disable|deactivate)\b", t)
+            if _dnd_set(want_on):
+                reply = "Do not disturb is on — notifications are silenced." if want_on else "Do not disturb is off — notifications are back."
+            else:
+                reply = "I couldn't change notification settings."
+            print_say(reply)
+            speak(reply)
+            return True
+
+        # --- Wake word toggle ---
+        if re.search(r"\bwake\s*word\b", t) or re.search(r"\bhey\s+aegis\s+(?:mode|wake|listen)\b", t):
+            want_on = not bool(re.search(r"\b(?:off|disable|stop|turn\s+off)\b", t))
+            _WAKE["on"] = want_on
+            if not want_on:
+                _popup_hide()
+            reply = "Wake word is on — say 'hey aegis' anytime." if want_on else "Wake word is off."
+            print_say(reply)
+            speak(reply)
+            return True
+
+        # --- Media aliases: "spotify next" / "music pause" ---
+        m = re.fullmatch(r"(?:please\s+)?(?:spotify|music|song|media)\s+(next|skip|pause|play|resume|previous|back|stop)\b.*", t)
+        if m:
+            act = m.group(1)
+            vk = {"next": 0xB0, "skip": 0xB0, "previous": 0xB1, "back": 0xB1,
+                  "pause": 0xB3, "play": 0xB3, "resume": 0xB3, "stop": 0xB2}[act]
+            tap_key(vk)
+            reply = "Done."
+            print_say(reply)
+            speak(reply)
+            return True
+
+        # --- Macros: voice-defined command shortcuts ---
+        m = re.match(r"^(?:please\s+)?when i say\s+(.+?)\s+(?:do|then|,|run)\s+(.+?)\s*$", t) or \
+            re.match(r"^(?:please\s+)?(?:create|make|add|set)\s+(?:a\s+)?macro\s+(.+?)\s+(?:to|do|for)\s+(.+?)\s*$", t)
+        if m:
+            trig = re.sub(r"[^\w\s']", "", m.group(1).lower()).strip()
+            cmd = m.group(2).strip()
+            if trig and cmd:
+                macros = _macros_load()
+                macros[trig] = cmd
+                _macros_save(macros)
+                reply = f"Got it — when you say '{trig}' I'll run that."
+                print_say(reply)
+                speak(reply)
+                return True
+        if re.fullmatch(r"(?:please\s+)?(?:list|show|what are)\s+(?:my\s+|the\s+)?macros?", t):
+            macros = _macros_load()
+            reply = ("Your macros: " + ", ".join(f"'{k}'" for k in list(macros)[:10]) + ".") if macros else "No macros yet. Say 'when I say X do Y' to create one."
+            print_say(reply)
+            speak(reply)
+            return True
+        m = re.match(r"^(?:please\s+)?(?:delete|remove|forget|erase)\s+(?:the\s+|my\s+)?macro\s+(.+?)\s*$", t)
+        if m:
+            trig = re.sub(r"[^\w\s']", "", m.group(1).lower()).strip()
+            macros = _macros_load()
+            if macros.pop(trig, None) is not None:
+                _macros_save(macros)
+                reply = f"Macro '{trig}' deleted."
+            else:
+                reply = f"No macro named '{trig}'."
             print_say(reply)
             speak(reply)
             return True
