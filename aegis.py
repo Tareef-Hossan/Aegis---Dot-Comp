@@ -1036,60 +1036,85 @@ def _wake_listener() -> None:
     except Exception as exc:
         print(f"[wake] model load failed: {exc}", flush=True)
         return
+    def _aegis_word(w: str) -> bool:
+        w = w.lower()
+        if w in ("aegis", "egis", "gis", "aegis'"):
+            return True
+        return len(w) >= 4 and difflib.SequenceMatcher(None, w, "aegis").ratio() >= 0.55
+
     def _wake_hit(text: str) -> bool:
+        """Strict: greeting+name, or a short utterance that IS the name.
+        Kills hallucinated 'Aegis' inside long unrelated transcripts."""
         if not text:
             return False
-        low = text.lower()
-        if re.search(r"\baegis\b|\begis\b", low):
-            return True
-        # mishearings: "a gis", "age us", "a guest", "hayes", etc.
-        squashed = re.sub(r"[^a-z]", "", low)
-        if "aegis" in squashed or "egis" in squashed:
-            return True
-        for w in re.findall(r"[a-z]+", low):
-            if len(w) >= 4 and difflib.SequenceMatcher(None, w, "aegis").ratio() >= 0.55:
-                return True
-        # two-word merges like "a gis" / "age us"
+        low = text.lower().strip()
         words = re.findall(r"[a-z]+", low)
-        for i in range(len(words) - 1):
-            pair = words[i] + words[i + 1]
-            if len(pair) >= 5 and difflib.SequenceMatcher(None, pair, "aegis").ratio() >= 0.6:
-                return True
-        return False
+        if not words:
+            return False
+        squashed = re.sub(r"[^a-z]", "", low)
+        name_hit = ("aegis" in squashed or "egis" in squashed or
+                    any(_aegis_word(w) for w in words))
+        # merged mishearings: "a gis"→agis, "a guest"→aguest, "age us"→ageus
+        if not name_hit:
+            _MERGED = {"agis", "aguest", "agist", "ageus", "ayegis", "hegus",
+                       "hegus", "egas", "aegas", "hayes"}
+            for i in range(len(words) - 1):
+                if words[i] + words[i + 1] in _MERGED:
+                    name_hit = True
+                    break
+        if not name_hit:
+            return False
+        greeted = bool(re.match(r"^(?:hey|hello|hi|yo|ok|okay|say|listen)\b", low))
+        # "hey aegis ..." always fires; bare/embedded name only if short
+        return greeted or len(words) <= 3
 
     frames_per_chunk = int(3.5 * SAMPLE_RATE / CHUNK)
     cooldown = 0.0
-    with sd.RawInputStream(samplerate=SAMPLE_RATE, channels=1,
-                           dtype="int16", blocksize=CHUNK) as stream:
-        while True:
-            time.sleep(0.05 if not _WAKE["on"] else 0)
-            if not _WAKE["on"]:
-                time.sleep(1.0)
-                continue
-            if _RECORDING.is_set() or _SPEAKING_EV.is_set() or _ptt_busy():
-                continue
-            try:
-                frames = []
-                for _ in range(frames_per_chunk):
+    while True:
+        if not _WAKE["on"]:
+            time.sleep(1.0)
+            continue
+        # Accumulate one chunk, then RELEASE the mic before transcribing —
+        # a second open input stream starves record_while_held and commands
+        # come out empty ("didn't catch that").
+        frames: list = []
+        try:
+            with sd.RawInputStream(samplerate=SAMPLE_RATE, channels=1,
+                                   dtype="int16", blocksize=CHUNK) as stream:
+                while len(frames) < frames_per_chunk:
+                    if not _WAKE["on"] or _RECORDING.is_set() or _SPEAKING_EV.is_set() or _ptt_busy():
+                        frames = []
+                        break
                     raw, _ = stream.read(CHUNK)
                     frames.append(bytes(raw))
-                pcm = np.frombuffer(b"".join(frames), dtype=np.int16).astype(np.float32) / 32768.0
-                segs, _ = model.transcribe(pcm, beam_size=1, vad_filter=True,
-                                           vad_parameters={"threshold": 0.2},
-                                           hotwords="Aegis hey hello",
-                                           condition_on_previous_text=False)
-                text = " ".join(s.text for s in segs).strip()
-            except Exception:
-                continue
-            now = time.time()
-            if now < cooldown:
-                continue
-            if _wake_hit(text):
-                cooldown = now + 12.0
-                print(f"[wake] heard: {text!r}", flush=True)
-                _popup_show()
-                beep(1568, 0.15, 0.35)
-                threading.Timer(15.0, _popup_hide).start()
+        except Exception:
+            time.sleep(0.5)
+            continue
+        if not frames:
+            # Mic is busy (PTT recording / TTS) — stay closed until it's free
+            # instead of churning open/close cycles.
+            while (_WAKE["on"] and (_RECORDING.is_set() or
+                   _SPEAKING_EV.is_set() or _ptt_busy())):
+                time.sleep(0.3)
+            continue
+        now = time.time()
+        if now < cooldown or _RECORDING.is_set() or _SPEAKING_EV.is_set() or _ptt_busy():
+            continue
+        try:
+            pcm = np.frombuffer(b"".join(frames), dtype=np.int16).astype(np.float32) / 32768.0
+            segs, _ = model.transcribe(pcm, beam_size=1, vad_filter=True,
+                                       vad_parameters={"threshold": 0.2},
+                                       hotwords="hey aegis hello",
+                                       condition_on_previous_text=False)
+            text = " ".join(s.text for s in segs).strip()
+        except Exception:
+            continue
+        if _wake_hit(text):
+            cooldown = time.time() + 12.0
+            print(f"[wake] heard: {text!r}", flush=True)
+            _popup_show()
+            beep(1568, 0.15, 0.35)
+            threading.Timer(15.0, _popup_hide).start()
 
 
 def _ptt_busy() -> bool:
@@ -2933,6 +2958,13 @@ def main() -> None:
         t = re.sub(r"[^\w\s']", " ", text.lower())
         t = re.sub(r"\s+", " ", t).strip()
 
+        # Wake phrase used as a command prefix: "hey aegis open spotify"
+        # → strip the greeting so the real command runs.
+        t = re.sub(r"^(?:hey|hello|hi|yo|ok|okay|say|listen)\s+aegis\b[\s,]*", "", t)
+        t = re.sub(r"^aegis\s+(?!stop\b|sleep\b|shutdown\b)", "", t)
+        if not t:
+            t = "hey"  # bare "hey aegis" → greeting reply
+
         # --- Macro expansion: voice-defined shortcuts run their command ---
         global _MACRO_DEPTH
         if _MACRO_DEPTH < 3 and t:
@@ -3318,6 +3350,27 @@ def main() -> None:
             speak(reply)
             return True
 
+        # --- "use X as my mic/speakers" word order ---
+        m = re.match(r"^(?:please\s+)?use\s+(.+?)\s+as\s+(?:my\s+|the\s+)?(?:mic|microphone|mic\s+input|speakers?|audio\s+output|sound)\s*$", t)
+        if m:
+            target = m.group(1).strip()
+            flow = 0 if re.search(r"\b(?:speaker|audio\s+output|sound)\b", t[t.rfind(" as "):]) else 1
+            dev = _find_audio_device(target, flow)
+            if dev is not None:
+                if _set_audio_default(dev):
+                    try:
+                        name = dev.FriendlyName
+                    except Exception:
+                        name = target
+                    reply = f"Audio switched to {name}."
+                else:
+                    reply = "I found it but Windows wouldn't let me switch."
+            else:
+                reply = f"I couldn't find an audio device matching {target}."
+            print_say(reply)
+            speak(reply)
+            return True
+
         # --- Switch speakers: "change speakers to hdmi" / "set audio output to usb" ---
         m = re.match(r"^(?:please\s+)?(?:switch|change|set|use|make)\s+(?:my\s+|the\s+)?(?:speakers?|audio\s+output|sound\s+output|output)\s*(?:to|as|on)\s+(.+?)\s*$", t)
         if m:
@@ -3491,7 +3544,7 @@ def main() -> None:
             speak(reply)
             return True
         m = re.match(r"^(?:please\s+)?(?:find|locate|search(?:\s+my\s+(?:pc|computer))?\s+for|where\s+is|where\s+are)\s+(?:my\s+|the\s+)?(.+?)\s*$", t)
-        if m and re.search(r"\b(?:file|document|resume|photo|picture|song|video|folder|pdf|notes?)\b", t + " " + m.group(1)):
+        if m and re.search(r"\b(?:file|document|doc|resume|cv|photo|picture|song|video|folder|pdf|notes?|passport|license|licence|certificate|transcript|contract|invoice|receipt|ticket|assignment|project|presentation|spreadsheet|excel|form|application|wallet|card|bill|tax|id)\b", t + " " + m.group(1)):
             q = m.group(1).strip()
             q = re.sub(r"\s+(?:file|document|folder)$", "", q).strip()
             path = _find_user_file(q)
@@ -4665,6 +4718,7 @@ def main() -> None:
                 # Typed command — exact text, skip recording/transcription
                 # and wordlist correction (typed words are already precise)
                 text = typed_cmd
+                _popup_hide()
                 print(f"\n\nYou (typed): {text}", flush=True)
                 try:
                     speak("Working on it.")
@@ -4688,6 +4742,7 @@ def main() -> None:
                 continue
 
             print("\n\nlistening...", flush=True)
+            _popup_hide()
             beep(1000, 0.12, 0.4)  # single short beep = listening
             try:
                 wav = record_while_held()
