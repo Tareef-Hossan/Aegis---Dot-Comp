@@ -1008,23 +1008,25 @@ def _popup_thread() -> None:
         inner = tk.Frame(card, bg=CARD)
         inner.pack(side="left", fill="both", expand=True)
 
-        title = tk.Label(inner, text="AEGIS", fg=ACCENT, bg=CARD,
-                         font=("Segoe UI", 13, "bold"))
-        title.pack(anchor="w", padx=20, pady=(14, 0))
-        status = tk.Label(inner, text="Listening…", fg=TXT, bg=CARD,
-                          font=("Segoe UI", 10))
-        status.pack(anchor="w", padx=20)
-        hint = tk.Label(inner, text="tap Insert or hold Ctrl+Insert",
-                        fg=DIM, bg=CARD, font=("Segoe UI", 8))
-        hint.pack(anchor="w", padx=20, pady=(0, 12))
+        # heartbeat orb + text column
+        body = tk.Frame(inner, bg=CARD)
+        body.pack(anchor="w", padx=16, pady=(12, 14))
 
-        # pulsing dots row
-        dots_row = tk.Frame(inner, bg=CARD)
-        dots_row.pack(anchor="w", padx=20, pady=(0, 14))
-        dots = [tk.Label(dots_row, text="●", fg=DIM, bg=CARD,
-                         font=("Segoe UI", 9)) for _ in range(5)]
-        for d in dots:
-            d.pack(side="left", padx=3)
+        orb = tk.Canvas(body, width=72, height=72, bg=CARD,
+                        highlightthickness=0)
+        orb.pack(side="left", padx=(0, 14))
+
+        txtcol = tk.Frame(body, bg=CARD)
+        txtcol.pack(side="left")
+        title = tk.Label(txtcol, text="AEGIS", fg=ACCENT, bg=CARD,
+                         font=("Segoe UI", 13, "bold"))
+        title.pack(anchor="w")
+        status = tk.Label(txtcol, text="Listening…", fg=TXT, bg=CARD,
+                          font=("Segoe UI", 10))
+        status.pack(anchor="w")
+        hint = tk.Label(txtcol, text="tap Insert or hold Ctrl+Insert",
+                        fg=DIM, bg=CARD, font=("Segoe UI", 8))
+        hint.pack(anchor="w", pady=(2, 0))
 
         sw, sh = root.winfo_screenwidth(), root.winfo_screenheight() - 140
         root.geometry(f"+{sw//2}+{sh}")
@@ -1038,23 +1040,49 @@ def _popup_thread() -> None:
 
         place()
 
-        DOT_COLORS = [DIM, "#4a5a75", ACCENT, "#7df3ff", "#ffffff"]
+        import math as _math
+        ORB_CX = ORB_CY = 36
+
+        def _beat(phase: float) -> float:
+            """Heartbeat envelope 0..1: lub-dub over one ~1.15s cycle."""
+            p = phase % 1.0
+            lub = _math.exp(-(((p - 0.14) / 0.055) ** 2))
+            dub = 0.55 * _math.exp(-(((p - 0.36) / 0.05) ** 2))
+            return min(1.0, lub + dub)
+
+        def draw_orb(env: float) -> None:
+            orb.delete("all")
+            r = 13 + 17 * env
+            # glow halo
+            orb.create_oval(ORB_CX - r * 1.9, ORB_CY - r * 1.9,
+                            ORB_CX + r * 1.9, ORB_CY + r * 1.9,
+                            fill="#0e3a4d", outline="")
+            # ring
+            orb.create_oval(ORB_CX - r, ORB_CY - r,
+                            ORB_CX + r, ORB_CY + r,
+                            fill=ACCENT, outline="")
+            # hot core at peak
+            core = 5 + 6 * env
+            orb.create_oval(ORB_CX - core, ORB_CY - core,
+                            ORB_CX + core, ORB_CY + core,
+                            fill="#d9fbff", outline="")
+
+        beat_t0 = [None]
 
         def pulse(n=0):
             if visible["v"]:
-                ph = n % 10
-                for i, d in enumerate(dots):
-                    # wave: brightness peaks traveling left->right
-                    dist = abs(i - (ph % 5))
-                    shade = DOT_COLORS[max(0, 4 - dist)]
-                    d.configure(fg=shade)
-                # subtle card breathing
-                shade = "#10151f" if (n // 5) % 2 == 0 else "#131a28"
-                for w in (card, inner):
+                if beat_t0[0] is None:
+                    beat_t0[0] = time.monotonic()
+                env = _beat(time.monotonic() - beat_t0[0])
+                draw_orb(env)
+                # subtle card breathing on the beat
+                shade = "#10151f" if env < 0.5 else "#14202e"
+                for w in (card, inner, body, txtcol):
                     w.configure(bg=shade)
-                for w in (title, status, hint, dots_row) + tuple(dots):
+                for w in (title, status, hint):
                     w.configure(bg=shade)
-                root.after(140, lambda: pulse(n + 1))
+                orb.configure(bg=shade)
+                root.after(50, lambda: pulse(n + 1))
 
         def show_popup():
             visible["v"] = True
@@ -1078,7 +1106,7 @@ def _popup_thread() -> None:
                         root.withdraw()
             except queue.Empty:
                 pass
-            root.after(120, drain)
+            root.after(40, drain)
 
         drain()
         root.mainloop()
