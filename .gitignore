@@ -26,3 +26,4 @@ _mk_daemon.py
 *.egg-info/
 dist/
 build/
+aegis-startapps.json

@@ -215,12 +215,31 @@ DEVIN = r"D:\Devin\Devin.exe"
 BLUESTACKS = r"C:\Program Files\BlueStacks_nxt\HD-Player.exe"
 WHATSAPP = r"explorer.exe shell:AppsFolder\5319275A.WhatsAppDesktop_cv1g1gvanyjgm!App"
 
+_CLAUDE_EXE_CACHE = None
+
+
 def _find_claude_exe() -> str:
     """Claude desktop is an MSIX app — exe path contains a version number that
-    changes on update, so resolve it dynamically."""
-    import glob
-    hits = sorted(glob.glob(r"C:\Program Files\WindowsApps\Claude_*\app\claude.exe"))
-    return hits[-1] if hits else r"explorer.exe shell:AppsFolder\Claude_pzs8sxrjxfjjc!Claude"
+    changes on update, and WindowsApps can't be listed directly. Resolve via
+    Get-AppxPackage (cached after first call)."""
+    global _CLAUDE_EXE_CACHE
+    if _CLAUDE_EXE_CACHE:
+        return _CLAUDE_EXE_CACHE
+    try:
+        r = subprocess.run(
+            ["powershell", "-NoProfile", "-Command",
+             "(Get-AppxPackage -Name Claude).InstallLocation"],
+            capture_output=True, text=True, timeout=15,
+            creationflags=CREATE_NO_WINDOW)
+        loc = r.stdout.strip()
+        if loc:
+            exe = os.path.join(loc, "app", "claude.exe")
+            if os.path.exists(exe):
+                _CLAUDE_EXE_CACHE = exe
+                return exe
+    except Exception:
+        pass
+    return r"explorer.exe shell:AppsFolder\Claude_pzs8sxrjxfjjc!Claude"
 
 
 FAST_APPS = {
@@ -242,6 +261,9 @@ FAST_APPS = {
     "spotify": "spotify:",
     "zoom": "zoommtg:",
     "claude": _find_claude_exe(),
+    "claude ai": _find_claude_exe(),
+    "cloud": _find_claude_exe(),
+    "lord": _find_claude_exe(),
     "utorrent": r"C:\Users\HS\AppData\Roaming\uTorrent\uTorrent.exe",
     "winrar": r"C:\Program Files\WinRAR\WinRAR.exe",
     "malwarebytes": r"C:\Program Files\Malwarebytes\Anti-Malware\Malwarebytes.exe",
@@ -1130,7 +1152,29 @@ def _whatsapp_message(number: str, message: str) -> str:
     return "sent"
 
 
+STARTAPPS_CACHE = os.path.join(BASE_DIR, r"aegis-startapps.json")
+
+
 def load_start_apps() -> dict:
+    """Cached wrapper — the Start Menu index barely changes, so reuse it for
+    7 days instead of spawning PowerShell on every boot."""
+    try:
+        if os.path.exists(STARTAPPS_CACHE) and time.time() - os.path.getmtime(STARTAPPS_CACHE) < 7 * 86400:
+            with open(STARTAPPS_CACHE, encoding="utf-8") as f:
+                return {k: tuple(v) for k, v in json.load(f).items()}
+    except Exception:
+        pass
+    apps = _start_apps_query()
+    if apps:
+        try:
+            with open(STARTAPPS_CACHE, "w", encoding="utf-8") as f:
+                json.dump({k: list(v) for k, v in apps.items()}, f)
+        except Exception:
+            pass
+    return apps
+
+
+def _start_apps_query() -> dict:
     """Enumerate every installed app via Get-StartApps.
 
     Returns {normalized_name: (kind, target)} where kind is 'uwp' (Store app,
@@ -2089,12 +2133,16 @@ def main() -> None:
     agent._engine_options.update({"num_ctx": 8192, "num_gpu": -1})  # smaller ctx + full GPU offload
     print("Agent ready.", flush=True)
 
-    # ---------------- Speech: STT + TTS ----------------
-    from faster_whisper import WhisperModel
-
+    # ---------------- Speech: STT + TTS (Whisper loads in parallel) ----------------
     print("Loading Whisper...", flush=True)
-    stt = WhisperModel("small", device="cpu", compute_type="int8")
-    print("Whisper ready.", flush=True)
+    _whisper_box = {}
+
+    def _load_whisper() -> None:
+        from faster_whisper import WhisperModel
+        _whisper_box["stt"] = WhisperModel("small", device="cpu", compute_type="int8")
+
+    _wt = threading.Thread(target=_load_whisper, daemon=True)
+    _wt.start()
 
     import aegis_core.speech  # noqa: F401 — register TTS backends
     from aegis_core.speech._tts_discovery import get_tts_backend
@@ -2111,6 +2159,10 @@ def main() -> None:
     # Enumerate every installed app (Start Menu + Store apps)
     start_apps = load_start_apps()
     print(f"Start apps indexed: {len(start_apps)}", flush=True)
+
+    _wt.join()
+    stt = _whisper_box["stt"]
+    print("Whisper ready.", flush=True)
 
     # ---------------- Helpers ----------------
     def transcribe(wav_bytes: bytes) -> str:
@@ -2939,9 +2991,11 @@ def main() -> None:
         # --- Voice prompts to AI apps/sites: "ask claude X", "tell chatgpt X" ---
         pm = re.match(
             r"^(?:please\s+)?(?:ask|tell|prompt|say to|message|give a prompt to|type to)\s+"
-            r"(claude|chatgpt|chat gpt|gemini|devin|copilot|perplexity)\s+(.+?)\s*$", t)
+            r"(claude|cloud|lord|clawed|chatgpt|chat gpt|gemini|devin|copilot|perplexity)\s+(.+?)\s*$", t)
         if pm:
             who, prompt = pm.group(1).lower(), pm.group(2).strip()
+            if who in ("cloud", "lord", "clawed"):
+                who = "claude"
             if who == "chat gpt":
                 who = "chatgpt"
             target = PROMPT_TARGETS.get(who)
