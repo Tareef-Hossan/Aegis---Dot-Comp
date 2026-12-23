@@ -3040,9 +3040,15 @@ def main() -> None:
                 reply = f"Opening {site} and searching for {query}."
                 print_say(reply)
                 speak(reply)
-                launch(app_target)
-                time.sleep(3.5)
-                _paste_text(query, delay=4.0, press_enter=True)
+                if "spotify" in site:
+                    try:
+                        os.startfile("spotify:search:" + urllib.parse.quote(query))
+                    except OSError:
+                        launch(app_target)
+                        _paste_text(query, delay=4.0, press_enter=True)
+                else:
+                    launch(app_target)
+                    _paste_text(query, delay=4.0, press_enter=True)
                 return True
             reply = f"I don't know how to search inside {site}."
             print_say(reply)
@@ -3086,9 +3092,16 @@ def main() -> None:
                          else f"Opening {site} and playing {query}.")
                 print_say(reply)
                 speak(reply)
-                launch(app_target)
-                if not vague:
-                    _paste_text(query, delay=4.5, press_enter=True)
+                if "spotify" in site and not vague:
+                    try:
+                        os.startfile("spotify:search:" + urllib.parse.quote(query))
+                    except OSError:
+                        launch(app_target)
+                        _paste_text(query, delay=4.5, press_enter=True)
+                else:
+                    launch(app_target)
+                    if not vague:
+                        _paste_text(query, delay=4.5, press_enter=True)
                 return True
             # site word didn't resolve — treat whole thing as a YouTube play
             reply = None
