@@ -3032,7 +3032,7 @@ def main() -> None:
                 return True
             app_target = FAST_APPS.get(site)
             if not app_target:
-                for name, target in _START_APPS.items():
+                for name, target in start_apps.items():
                     if site == name or site in name.split():
                         app_target = target
                         break
@@ -3048,6 +3048,73 @@ def main() -> None:
             print_say(reply)
             speak(reply)
             return True
+
+        # --- "play/put on/listen to X (in SITE)" → open target + paste query ---
+        VAGUE_MUSIC = {"something", "anything", "music", "a song", "songs", "song",
+                       "something nice", "anything nice", "my music", "a track", "tracks"}
+        pm2 = re.match(r"^(?:please\s+)?(?:play|put on|listen to|hear|queue)\s+(.+?)\s+(?:in|on|inside)\s+([a-z][a-z0-9 &'\-]{0,30}?)\s*$", t)
+        site_first = False
+        if not pm2:
+            pm3 = re.match(r"^(?:please\s+)?(?:play|put on)\s+(spotify|youtube music|apple music|soundcloud|deezer)\s+(.+?)\s*$", t)
+            if pm3:
+                pm2, site_first = pm3, True
+        if pm2 and "chess" not in t:
+            a, b = pm2.group(1).strip(), pm2.group(2).strip()
+            query, site = (b, a) if site_first else (a, b)
+            site = site.strip(" .")
+            url_tpl = None
+            for key in sorted(SEARCH_URLS, key=len, reverse=True):
+                if site == key or site.startswith(key + " "):
+                    url_tpl = SEARCH_URLS[key]
+                    break
+            vague = query.lower() in VAGUE_MUSIC
+            if url_tpl and not vague:
+                from urllib.parse import quote
+                reply = f"Playing {query} on {site}."
+                print_say(reply)
+                speak(reply)
+                _open_url(url_tpl.format(q=quote(query)))
+                return True
+            app_target = FAST_APPS.get(site)
+            if not app_target:
+                for name, target in start_apps.items():
+                    if site == name or site in name.split():
+                        app_target = target
+                        break
+            if app_target:
+                reply = (f"Opening {site}." if vague
+                         else f"Opening {site} and playing {query}.")
+                print_say(reply)
+                speak(reply)
+                launch(app_target)
+                if not vague:
+                    _paste_text(query, delay=4.5, press_enter=True)
+                return True
+            # site word didn't resolve — treat whole thing as a YouTube play
+            reply = None
+        elif (re.match(r"^(?:please\s+)?(?:play|put on)\s+(.+?)\s*$", t)
+              and "chess" not in t
+              and t not in ("play music", "play song", "play video", "play pause")):
+            query = re.match(r"^(?:please\s+)?(?:play|put on)\s+(.+?)\s*$", t).group(1).strip()
+            if query and query not in VAGUE_MUSIC:
+                results = yt_page_results(query)
+                pick = _yt_pick(results, t)
+                if pick:
+                    chosen, pool = pick
+                    _last_results[:] = [(ti, u) for ti, u, _k in pool]
+                    reply = f"Playing {chosen[0]}."
+                    print_say(reply)
+                    speak(reply)
+                    _open_url(chosen[1])
+                    return True
+                fb = yt_search(query)
+                if fb:
+                    _last_results[:] = [(ti, u) for ti, u in fb]
+                    reply = f"Playing {fb[0][0]}."
+                    print_say(reply)
+                    speak(reply)
+                    _open_url(fb[0][1])
+                    return True
 
         # --- Recall last search results ---
         if re.fullmatch(r"what are the results|read (?:me )?(?:the )?results|what did you find|top results|what'?s on youtube|youtube results", t):
