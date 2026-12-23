@@ -2171,13 +2171,16 @@ def _autorules_save(rules: list) -> None:
             f.write(f"{a}|{k}\n")
 
 
-def _click(x: int, y: int) -> None:
+def _click(x: int, y: int, button: str = "left", times: int = 1) -> None:
     u = ctypes.windll.user32
-    u.SetCursorPos(int(x), int(y))
-    time.sleep(0.05)
-    u.mouse_event(0x0002, 0, 0, 0, 0)  # left down
-    time.sleep(0.05)
-    u.mouse_event(0x0004, 0, 0, 0, 0)  # left up
+    down, up = (0x0002, 0x0004) if button == "left" else (0x0008, 0x0010)
+    for _ in range(max(1, times)):
+        u.SetCursorPos(int(x), int(y))
+        time.sleep(0.05)
+        u.mouse_event(down, 0, 0, 0, 0)
+        time.sleep(0.05)
+        u.mouse_event(up, 0, 0, 0, 0)
+        time.sleep(0.09)
 
 
 _ALLOW_RE = re.compile(
@@ -2290,6 +2293,124 @@ def _screen_pos_desc(x: float, y: float) -> str:
     v = "top" if y < sh * 0.33 else ("bottom" if y > sh * 0.66 else "middle")
     h = "left" if x < sw * 0.33 else ("right" if x > sw * 0.66 else "center")
     return f"{v} {h}" if h != "center" else v
+
+
+# ---------------- Vision: screen understanding via local VLM ----------------
+_VLM_MODEL = "qwen2.5vl:3b"
+_VLM_TIMEOUT = 240
+
+
+def _vlm_available() -> bool:
+    try:
+        import json
+        import urllib.request
+        tags = json.loads(urllib.request.urlopen(
+            "http://localhost:11434/api/tags", timeout=3))
+        names = [m.get("name", "") for m in tags.get("models", [])]
+        return any(n == _VLM_MODEL or n.split(":")[0] == _VLM_MODEL.split(":")[0]
+                   for n in names)
+    except Exception:
+        return False
+
+
+def _screen_grab(max_w: int = 1280):
+    """Full-screen PIL image, downscaled so the longest side <= max_w."""
+    from PIL import ImageGrab
+    img = ImageGrab.grab()
+    w, h = img.size
+    scale = min(1.0, max_w / max(w, h))
+    if scale < 1.0:
+        img = img.resize((int(w * scale), int(h * scale)))
+    return img
+
+
+def _img_b64(img) -> str:
+    import base64
+    import io
+    buf = io.BytesIO()
+    img.convert("RGB").save(buf, "JPEG", quality=85)
+    return base64.b64encode(buf.getvalue()).decode()
+
+
+def _vlm_ask(prompt: str, image=None, max_tokens: int = 300) -> str:
+    """Ask the local vision model about `image` (PIL) or text-only."""
+    import json
+    import urllib.request
+    payload = {
+        "model": _VLM_MODEL,
+        "prompt": prompt,
+        "stream": False,
+        "options": {"temperature": 0.2, "num_predict": max_tokens},
+    }
+    if image is not None:
+        payload["images"] = [_img_b64(image)]
+    req = urllib.request.Request(
+        "http://localhost:11434/api/generate",
+        data=json.dumps(payload).encode(),
+        headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=_VLM_TIMEOUT) as r:
+        return json.loads(r.read()).get("response", "").strip()
+
+
+def _vision_describe() -> str:
+    img = _screen_grab()
+    return _vlm_ask(
+        "Describe this computer screen concisely in at most 3 sentences: "
+        "what app is open, what the user is looking at, and anything notable.",
+        img, max_tokens=220)
+
+
+def _vision_answer(question: str) -> str:
+    img = _screen_grab()
+    return _vlm_ask(
+        f"Look at this computer screen and answer briefly in 2-3 sentences: {question}",
+        img, max_tokens=260)
+
+
+def _vision_locate(target: str):
+    """Overlay a labeled coordinate grid on the screenshot, ask the VLM which
+    pixel holds `target`. Returns screen-space (x, y) or None."""
+    from PIL import Image, ImageDraw, ImageFont
+    u = ctypes.windll.user32
+    sw, sh = u.GetSystemMetrics(0), u.GetSystemMetrics(1)
+    img = _screen_grab(1600)
+    scale = img.size[0] / sw if sw else 1.0
+    # grid step in *screen* pixels -> image pixels
+    step_screen = 120
+    step = max(8, int(step_screen * scale))
+    draw = ImageDraw.Draw(img)
+    try:
+        font = ImageFont.truetype("C:/Windows/Fonts/consola.ttf", 13)
+    except OSError:
+        font = ImageFont.load_default()
+    w, h = img.size
+    for x in range(0, w, step):
+        draw.line([(x, 0), (x, h)], fill=(255, 60, 60), width=1)
+        sx = int(x / scale)
+        draw.text((x + 2, 2), str(sx), font=font, fill=(255, 80, 80))
+    for y in range(0, h, step):
+        draw.line([(0, y), (w, y)], fill=(255, 60, 60), width=1)
+        sy = int(y / scale)
+        draw.text((2, y + 2), str(sy), font=font, fill=(255, 80, 80))
+    prompt = (
+        "This screenshot has a red coordinate grid; line labels are screen "
+        "pixel positions. Find the UI element described as: "
+        f"'{target}'. Reply with ONLY the pixel coordinates 'x,y' of its "
+        "center, nothing else. If it is not visible, reply 'none'."
+    )
+    try:
+        ans = _vlm_ask(prompt, img, max_tokens=40)
+    except Exception as exc:
+        print(f"[vision locate error] {exc}", flush=True)
+        return None
+    m = re.search(r"(\d{2,5})\s*[, ]\s*(\d{2,5})", ans or "")
+    if not m:
+        print(f"[vision locate] no coords in '{ans}'", flush=True)
+        return None
+    x, y = int(m.group(1)), int(m.group(2))
+    if not (0 <= x <= sw and 0 <= y <= sh):
+        return None
+    return x, y
 
 
 def _autoallow_loop() -> None:
@@ -3072,7 +3193,55 @@ def main() -> None:
             speak(reply)
             return True
 
-        # --- Find / click something visible on screen (OCR locate) ---
+        # --- Vision: describe what the screen looks like (VLM) ---
+        if re.match(
+            r"^(?:please\s+)?(?:what do you see|describe (?:my|the|this) screen|"
+            r"look at (?:my|the) screen|what does my screen look like|"
+            r"can you see my screen|what am i looking at|"
+            r"what's on my screen (?:right now|looking at)?)\b", t
+        ):
+            if not _vlm_available():
+                reply = ("My vision model isn't ready yet — it needs "
+                         "'ollama pull qwen2.5vl:3b' once.")
+            else:
+                print_say("Looking at your screen — one moment.")
+                try:
+                    reply = _vision_describe()
+                except Exception as exc:
+                    print(f"[vision error] {exc}", flush=True)
+                    reply = "I couldn't analyze your screen right now."
+            print_say(reply)
+            speak(reply)
+            return True
+
+        # --- Vision: answer a question about what's on screen ---
+        vm = re.match(
+            r"^(?:please\s+)?(?:what's wrong|is there (?:an?\s+)?(?:error|problem|issue|bug)|"
+            r"help me with (?:this|my screen|what i'm doing|what i am doing)|"
+            r"what should i do|why (?:is|isn't|won't|can't|does) (?:this|it|my screen|the screen))\b"
+            r"(.{0,120})$", t
+        )
+        if vm:
+            if not _vlm_available():
+                reply = ("My vision model isn't ready yet — it needs "
+                         "'ollama pull qwen2.5vl:3b' once.")
+            else:
+                print_say("Looking at your screen — one moment.")
+                try:
+                    extra = vm.group(1).strip()
+                    q = (f"The user asked: '{t}'. "
+                         + (f"Extra detail: {extra}. " if extra else "")
+                         + "Identify what is on screen and give one concrete "
+                           "suggestion for what to do next.")
+                    reply = _vision_answer(q)
+                except Exception as exc:
+                    print(f"[vision error] {exc}", flush=True)
+                    reply = "I couldn't analyze your screen right now."
+            print_say(reply)
+            speak(reply)
+            return True
+
+        # --- Find / click something visible on screen (OCR locate, VLM fallback) ---
         fm = re.match(r"^(?:please\s+)?(?:find|locate|where(?:'s| is)|show me)\s+(.+?)\s+(?:on|in)\s+(?:my\s+|the\s+)?(?:screen|display|monitor|page|window)\s*$", t)
         if fm:
             needle = fm.group(1).strip()
@@ -3084,12 +3253,23 @@ def main() -> None:
             print_say(reply)
             speak(reply)
             return True
-        cm = re.match(r"^(?:please\s+)?click\s+(?:on\s+)?(.+?)\s+(?:on|in)\s+(?:my\s+|the\s+)?(?:screen|display|monitor|page|window)\s*$", t)
+        cm = re.match(
+            r"^(?:please\s+)?(double[- ]click|right[- ]click|click)\s+(?:on\s+)?"
+            r"(.+?)(?:\s+(?:on|in)\s+(?:my\s+|the\s+)?(?:screen|display|monitor|page|window))?\s*$",
+            t)
         if cm:
-            needle = cm.group(1).strip()
+            how = cm.group(1).lower()
+            needle = cm.group(2).strip()
+            button = "right" if how.startswith("right") else "left"
+            times = 2 if how.startswith("double") else 1
             hit = _ocr_find(needle)
+            if not hit and _vlm_available():
+                print_say("Let me look for it — one moment.")
+                vhit = _vision_locate(needle)
+                if vhit:
+                    hit = (vhit[0], vhit[1], needle)
             if hit:
-                _click(hit[0], hit[1])
+                _click(hit[0], hit[1], button=button, times=times)
                 reply = f"Clicked '{hit[2]}'."
             else:
                 reply = f"I can't find '{needle}' on your screen right now."
