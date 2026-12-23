@@ -1036,8 +1036,28 @@ def _wake_listener() -> None:
     except Exception as exc:
         print(f"[wake] model load failed: {exc}", flush=True)
         return
-    wake_re = re.compile(r"\b(?:hey|hello|ok|okay|hi|yo)\s+aegis\b|\baegis\b", re.I)
-    frames_per_chunk = int(3.0 * SAMPLE_RATE / CHUNK)
+    def _wake_hit(text: str) -> bool:
+        if not text:
+            return False
+        low = text.lower()
+        if re.search(r"\baegis\b|\begis\b", low):
+            return True
+        # mishearings: "a gis", "age us", "a guest", "hayes", etc.
+        squashed = re.sub(r"[^a-z]", "", low)
+        if "aegis" in squashed or "egis" in squashed:
+            return True
+        for w in re.findall(r"[a-z]+", low):
+            if len(w) >= 4 and difflib.SequenceMatcher(None, w, "aegis").ratio() >= 0.55:
+                return True
+        # two-word merges like "a gis" / "age us"
+        words = re.findall(r"[a-z]+", low)
+        for i in range(len(words) - 1):
+            pair = words[i] + words[i + 1]
+            if len(pair) >= 5 and difflib.SequenceMatcher(None, pair, "aegis").ratio() >= 0.6:
+                return True
+        return False
+
+    frames_per_chunk = int(3.5 * SAMPLE_RATE / CHUNK)
     cooldown = 0.0
     with sd.RawInputStream(samplerate=SAMPLE_RATE, channels=1,
                            dtype="int16", blocksize=CHUNK) as stream:
@@ -1055,6 +1075,8 @@ def _wake_listener() -> None:
                     frames.append(bytes(raw))
                 pcm = np.frombuffer(b"".join(frames), dtype=np.int16).astype(np.float32) / 32768.0
                 segs, _ = model.transcribe(pcm, beam_size=1, vad_filter=True,
+                                           vad_parameters={"threshold": 0.2},
+                                           hotwords="Aegis hey hello",
                                            condition_on_previous_text=False)
                 text = " ".join(s.text for s in segs).strip()
             except Exception:
@@ -1062,8 +1084,8 @@ def _wake_listener() -> None:
             now = time.time()
             if now < cooldown:
                 continue
-            if text and wake_re.search(text):
-                cooldown = now + 15.0
+            if _wake_hit(text):
+                cooldown = now + 12.0
                 print(f"[wake] heard: {text!r}", flush=True)
                 _popup_show()
                 beep(1568, 0.15, 0.35)
