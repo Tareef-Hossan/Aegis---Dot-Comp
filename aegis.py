@@ -27,7 +27,11 @@ from datetime import datetime
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
-os.environ.setdefault("AEGIS_HOME", BASE_DIR)
+_ROOT = os.path.dirname(os.path.abspath(__file__))
+def _j(p: str) -> str:
+    return os.path.join(_ROOT, p.replace("/", os.sep))
+os.environ.setdefault("AEGIS_HOME", _ROOT)
+os.environ.setdefault("HF_HOME", _j(".hf-cache"))
 
 
 def _relaunch_hidden() -> None:
@@ -61,7 +65,7 @@ import sounddevice as sd
 
 # Always log to file; also mirror to console when one exists (pythonw has a
 # bogus stdout handle, so writes are guarded).
-_log = open(os.path.join(BASE_DIR, r"aegis.log"), "a", encoding="utf-8", buffering=1)
+_log = open(_j("aegis.log"), "a", encoding="utf-8", buffering=1)
 
 
 class _Tee:
@@ -96,8 +100,8 @@ sys.stderr = _log
 
 SAMPLE_RATE = 16000
 CHUNK = 512  # samples per read (~32 ms)
-WORDLIST_PATH = os.path.join(BASE_DIR, r"special-wordlist.txt")
-MEMORY_PATH = os.path.join(BASE_DIR, r"aegis-memory.txt")
+WORDLIST_PATH = _j("special-wordlist.txt")
+MEMORY_PATH = _j("aegis-memory.txt")
 SILENCE_THRESHOLD = 500   # RMS below this -> silence
 SILENCE_SECONDS = 1.0     # auto-send after this much silence
 MAX_SECONDS = 30.0        # hard cap per command
@@ -197,10 +201,10 @@ def toggle_console() -> None:
             )
         return
     try:
-        os.startfile(os.path.join(BASE_DIR, r"show-log.cmd"))
+        os.startfile(_j("show-log.cmd"))
     except OSError:
         subprocess.Popen(
-            ["cmd", "/c", "start", "", os.path.join(BASE_DIR, r"show-log.cmd")],
+            ["cmd", "/c", "start", "", _j("show-log.cmd")],
             creationflags=CREATE_NO_WINDOW,
         )
 
@@ -366,7 +370,7 @@ FAST_QA = {
 }
 
 CREATE_NO_WINDOW = 0x08000000
-CONFIG_PATH = os.path.join(BASE_DIR, r"config.toml")
+CONFIG_PATH = _j("config.toml")
 
 
 def set_config_value(key: str, value: str) -> bool:
@@ -451,7 +455,7 @@ def forget_memory(term: str) -> int:
 
 
 # ---------------- Contacts ----------------
-CONTACTS_PATH = os.path.join(BASE_DIR, r"aegis-contacts.txt")
+CONTACTS_PATH = _j("aegis-contacts.txt")
 
 
 def _contacts_load() -> list:
@@ -494,7 +498,7 @@ def _contact_find(name: str):
 
 
 # ---------------- Named links ----------------
-LINKS_PATH = os.path.join(BASE_DIR, r"aegis-links.txt")
+LINKS_PATH = _j("aegis-links.txt")
 
 
 def _links_load() -> list:
@@ -729,12 +733,12 @@ _GX_PROFILES_DIR = os.path.join(
 )
 
 
-BT_TOGGLE_PS1 = os.path.join(BASE_DIR, r"bt-toggle.ps1")
+BT_TOGGLE_PS1 = _j("bt-toggle.ps1")
 
 
 # ---------------- Timers / notes / macros / files ----------------
-NOTES_PATH = os.path.join(BASE_DIR, r"aegis-notes.txt")
-MACROS_PATH = os.path.join(BASE_DIR, r"aegis-macros.txt")
+NOTES_PATH = _j("aegis-notes.txt")
+MACROS_PATH = _j("aegis-macros.txt")
 TIMERS: list = []
 _STOPWATCH: dict = {}
 _MACRO_DEPTH = 0
@@ -976,7 +980,7 @@ def _dnd_set(on: bool) -> bool:
 def _screenshot() -> str | None:
     try:
         from PIL import ImageGrab
-        d = os.path.join(BASE_DIR, r"screenshots")
+        d = _j("screenshots")
         os.makedirs(d, exist_ok=True)
         p = os.path.join(d, datetime.now().strftime("aegis_%Y%m%d_%H%M%S.png"))
         ImageGrab.grab().save(p)
@@ -1015,7 +1019,7 @@ def _dictation_type(text: str) -> bool:
 
 
 # ---------------- Rem reminders: persistent spoken alerts ----------------
-_REM_PATH = os.path.join(BASE_DIR, r"aegis-reminders.json")
+_REM_PATH = _j("aegis-reminders.json")
 _rem_lock = threading.Lock()
 
 
@@ -1673,7 +1677,7 @@ def _open_url(url: str) -> bool:
 
 
 # ---------------- Saved logins ----------------
-CREDENTIALS_PATH = os.path.join(BASE_DIR, r"aegis-credentials.txt")
+CREDENTIALS_PATH = _j("aegis-credentials.txt")
 LOGIN_SITES = {
     "instagram": "https://www.instagram.com/accounts/login/",
     "insta": "https://www.instagram.com/accounts/login/",
@@ -2167,7 +2171,7 @@ def _whatsapp_message(number: str, message: str) -> str:
     return "sent"
 
 
-STARTAPPS_CACHE = os.path.join(BASE_DIR, r"aegis-startapps.json")
+STARTAPPS_CACHE = _j("aegis-startapps.json")
 
 
 def load_start_apps() -> dict:
@@ -2516,7 +2520,7 @@ def screen_text() -> str:
 
 
 # ---------------- Auto-allow rules (e.g. always allow Devin prompts) ----------------
-AUTORULES_PATH = os.path.join(BASE_DIR, r"aegis-autorules.txt")
+AUTORULES_PATH = _j("aegis-autorules.txt")
 
 
 def _autorules_load() -> list:
@@ -2848,7 +2852,7 @@ def _autoallow_loop() -> None:
 
 
 # ---------------- Chess vs Stockfish ----------------
-CHESS_EXE = os.path.join(BASE_DIR, r"stockfish\stockfish\stockfish-windows-x86-64-universal.exe")
+CHESS_EXE = _j("stockfish/stockfish/stockfish-windows-x86-64-universal.exe")
 CHESS_FEN_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "aegis-chess.txt")
 CHESS_NUM = {"zero": "0", "one": "1", "two": "2", "three": "3", "four": "4",
              "five": "5", "six": "6", "seven": "7", "eight": "8", "nine": "9"}
@@ -4388,7 +4392,7 @@ def main() -> None:
                 def _qr():
                     try:
                         import segno
-                        path = os.path.join(BASE_DIR, r"qr-code.png")
+                        path = _j("qr-code.png")
                         segno.make(content, error="m").save(path, scale=10, border=3)
                         os.startfile(path)
                         _say("Done — your QR code is open.")
@@ -5810,7 +5814,7 @@ def main() -> None:
                     _ACTIVE_JOBS.append(job)
                 if quit_requested:
                     try:
-                        open(os.path.join(BASE_DIR, r"aegis.stop"), "w").close()
+                        open(_j("aegis.stop"), "w").close()
                     except OSError:
                         pass
                     print("\nGoodbye.", flush=True)
@@ -5855,7 +5859,7 @@ def main() -> None:
                             _ACTIVE_JOBS.append(job)
                         if quit_requested:
                             try:
-                                open(os.path.join(BASE_DIR, r"aegis.stop"), "w").close()
+                                open(_j("aegis.stop"), "w").close()
                             except OSError:
                                 pass
                             print("\nGoodbye.", flush=True)
@@ -5909,7 +5913,7 @@ def main() -> None:
             if quit_requested:
                 # Tell the watchdog not to restart us
                 try:
-                    open(os.path.join(BASE_DIR, r"aegis.stop"), "w").close()
+                    open(_j("aegis.stop"), "w").close()
                 except OSError:
                     pass
                 print("\nGoodbye.", flush=True)
