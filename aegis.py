@@ -1403,9 +1403,11 @@ def _wake_listener() -> None:
         return
     def _aegis_word(w: str) -> bool:
         w = w.lower()
-        if w in ("aegis", "egis", "gis", "aegis'"):
+        if w in ("aegis", "egis"):
             return True
-        return len(w) >= 4 and difflib.SequenceMatcher(None, w, "aegis").ratio() >= 0.55
+        # 'gis' deliberately excluded — Whisper hears it constantly in
+        # normal speech ("this is", "yes") and it false-triggers the wake word.
+        return len(w) >= 4 and difflib.SequenceMatcher(None, w, "aegis").ratio() >= 0.6
 
     def _wake_hit(text: str, require_greeting: bool = False) -> bool:
         """Strict: greeting+name, or a short utterance that IS the name.
@@ -1418,7 +1420,7 @@ def _wake_listener() -> None:
         if not words:
             return False
         squashed = re.sub(r"[^a-z]", "", low)
-        name_hit = ("aegis" in squashed or "egis" in squashed or
+        name_hit = ("aegis" in squashed or
                     any(_aegis_word(w) for w in words))
         # merged mishearings: "a gis"→agis, "a guest"→aguest, "age us"→ageus
         if not name_hit:
@@ -1491,6 +1493,13 @@ def _wake_listener() -> None:
             continue
         try:
             pcm = np.frombuffer(b"".join(frames), dtype=np.int16).astype(np.float32) / 32768.0
+            # Energy gate: skip Whisper entirely on silence — the listener
+            # was transcribing every 3.5s around the clock and eating a full
+            # CPU core, which is what made the whole PC lag.
+            rms = float(np.sqrt(np.mean(pcm * pcm))) if pcm.size else 0.0
+            peak = float(np.max(np.abs(pcm))) if pcm.size else 0.0
+            if rms < 0.005 and peak < 0.08:
+                continue
             segs, _ = model.transcribe(pcm, beam_size=1, vad_filter=True,
                                        vad_parameters={"threshold": 0.2},
                                        hotwords="hey aegis hello",
@@ -2711,7 +2720,7 @@ def _vlm_request(prompt: str, image, max_tokens: int) -> str:
         "model": _VLM_RESOLVED["name"] or _VLM_MODEL,
         "prompt": prompt,
         "stream": False,
-        "keep_alive": "20m",
+        "keep_alive": "5m",
         "options": {"temperature": 0.2, "num_predict": max_tokens},
     }
     if image is not None:
