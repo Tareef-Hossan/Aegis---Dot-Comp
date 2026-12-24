@@ -1014,6 +1014,239 @@ def _dictation_type(text: str) -> bool:
     return True
 
 
+# ---------------- Rem reminders: persistent spoken alerts ----------------
+_REM_PATH = os.path.join(BASE_DIR, r"aegis-reminders.json")
+_rem_lock = threading.Lock()
+
+
+def _rem_load() -> list:
+    try:
+        with open(_REM_PATH, encoding="utf-8") as f:
+            return json.load(f)
+    except Exception:
+        return []
+
+
+def _rem_save(items: list) -> None:
+    try:
+        with open(_REM_PATH, "w", encoding="utf-8") as f:
+            json.dump(items, f)
+    except Exception:
+        pass
+
+
+def _next_clock(h: int, mi: int, force_tomorrow: bool = False) -> float:
+    now = datetime.now()
+    cand = now.replace(hour=h, minute=mi, second=0, microsecond=0)
+    if force_tomorrow or cand.timestamp() <= time.time():
+        cand = cand.fromtimestamp(cand.timestamp() + 86400)
+    return cand.timestamp()
+
+
+def _rem_next_daily(clock_hhmm: str):
+    try:
+        hh, mm = clock_hhmm.split(":")
+        return _next_clock(int(hh), int(mm))
+    except Exception:
+        return None
+
+
+def _rem_schedule(item: dict) -> None:
+    delay = max(1.0, float(item.get("fire_at", 0)) - time.time())
+    tm = threading.Timer(delay, _rem_fire, args=(dict(item),))
+    tm.daemon = True
+    tm.start()
+
+
+def _rem_fire(item: dict) -> None:
+    _say(f"Reminder: {item.get('text', '')}.")
+    try:
+        beep(1200, 0.25, 0.5)
+    except Exception:
+        pass
+    with _rem_lock:
+        items = [i for i in _rem_load()
+                 if not (i.get("id") == item.get("id") and abs(i.get("fire_at", 0) - item.get("fire_at", 0)) < 2)]
+        if item.get("repeat") == "daily":
+            nxt = _rem_next_daily(item.get("clock", "09:00"))
+            if nxt:
+                item["fire_at"] = nxt
+                items.append(item)
+                _rem_save(items)
+                _rem_schedule(item)
+                return
+        _rem_save(items)
+
+
+def _rem_add(text: str, fire_at: float, repeat=None, clock=None) -> dict:
+    with _rem_lock:
+        items = _rem_load()
+        item = {"id": int(time.time() * 1000) % 1000000, "text": text,
+                "fire_at": fire_at, "repeat": repeat, "clock": clock}
+        items.append(item)
+        _rem_save(items)
+    _rem_schedule(item)
+    return item
+
+
+def _rem_boot() -> None:
+    for item in _rem_load():
+        if item.get("repeat") == "daily":
+            nxt = _rem_next_daily(item.get("clock", "09:00"))
+            if nxt:
+                item["fire_at"] = nxt
+        _rem_schedule(item)
+
+
+def _rem_cancel(match: str = "") -> int:
+    with _rem_lock:
+        items = _rem_load()
+        if match:
+            kept = [i for i in items if match not in i.get("text", "").lower()]
+        else:
+            kept = []
+        n = len(items) - len(kept)
+        _rem_save(kept)
+    return n
+
+
+def _parse_duration(t: str):
+    t = t.strip().lower()
+    if "half" in t and "hour" in t:
+        return 5400
+    m = re.match(r"(.+?)\s*(hours?|hrs?|minutes?|mins?|seconds?|secs?)\b", t)
+    if not m:
+        return None
+    num = _spoken_num(m.group(1).strip())
+    if num is None:
+        return None
+    u = m.group(2)
+    return num * (3600 if u.startswith("h") else 60 if u.startswith("m") else 1)
+
+
+def _rem_parse_when(tail: str):
+    """'in 10 minutes' / 'at 8pm' / 'tomorrow at 9' / 'every day at 8am'
+    → dict(fire_at, repeat, clock) or None."""
+    tail = tail.strip().lower().strip(".")
+    m = re.match(r"^in\s+(.+)$", tail)
+    if m:
+        secs = _parse_duration(m.group(1))
+        if secs:
+            return {"fire_at": time.time() + secs}
+    secs = _parse_duration(tail)
+    if secs:
+        return {"fire_at": time.time() + secs}
+    daily = bool(re.match(r"^(?:every\s+day|daily|every\s+morning|every\s+night|each\s+day)\b", tail))
+    tt = re.sub(r"^(?:every\s+day|daily|every\s+morning|every\s+night|each\s+day)\s*", "", tail)
+    tomorrow = "tomorrow" in tt
+    tt = tt.replace("tomorrow", "")
+    if "noon" in tt:
+        h, mi, ap = 12, 0, ""
+    elif "midnight" in tt:
+        h, mi, ap = 0, 0, ""
+    else:
+        m = re.search(r"(\d{1,2})(?::(\d{2}))?\s*(am|pm|a\.m\.|p\.m\.)?", tt)
+        if not m:
+            return None
+        h, mi = int(m.group(1)), int(m.group(2) or 0)
+        ap = (m.group(3) or "").replace(".", "")
+        if not (0 <= h <= 23 and 0 <= mi <= 59):
+            return None
+        if ap == "pm" and h < 12:
+            h += 12
+        elif ap == "am" and h == 12:
+            h = 0
+    fire = _next_clock(h, mi, force_tomorrow=tomorrow)
+    return {"fire_at": fire, "repeat": "daily" if daily else None,
+            "clock": f"{h:02d}:{mi:02d}"}
+
+
+def _fmt_when(ts: float) -> str:
+    dt = datetime.fromtimestamp(ts)
+    today = datetime.now().date() == dt.date()
+    day = "today" if today else "tomorrow" if (dt.date() - datetime.now().date()).days == 1 else dt.strftime("%a")
+    return f"{day} at {dt.strftime('%I:%M %p').lstrip('0')}"
+
+
+def _http_json(url: str, headers=None, timeout: int = 10):
+    import urllib.request
+    req = urllib.request.Request(url, headers=headers or {"User-Agent": "Aegis/1.0"})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return json.loads(r.read().decode())
+
+
+def _speak_later(text: str, chunk: int = 700) -> None:
+    """Speak long text in the background, chopped into TTS-friendly pieces."""
+    def _run():
+        fn = _SAY_FN
+        if not fn:
+            return
+        for i in range(0, len(text), chunk):
+            try:
+                fn(text[i:i + chunk])
+            except Exception:
+                pass
+            time.sleep(0.3)
+    threading.Thread(target=_run, daemon=True).start()
+
+
+_SAY_FN = None  # set alongside _SPEAK_FN for module-level long speech
+
+_CITY_TZ = {
+    "london": "Europe/London", "uk": "Europe/London", "england": "Europe/London",
+    "new york": "America/New_York", "nyc": "America/New_York", "new york city": "America/New_York",
+    "los angeles": "America/Los_Angeles", "la": "America/Los_Angeles", "san francisco": "America/Los_Angeles",
+    "chicago": "America/Chicago", "toronto": "America/Toronto", "vancouver": "America/Vancouver",
+    "dhaka": "Asia/Dhaka", "bangladesh": "Asia/Dhaka", "karachi": "Asia/Karachi", "pakistan": "Asia/Karachi",
+    "delhi": "Asia/Kolkata", "mumbai": "Asia/Kolkata", "kolkata": "Asia/Kolkata", "india": "Asia/Kolkata",
+    "singapore": "Asia/Singapore", "dubai": "Asia/Dubai", "uae": "Asia/Dubai",
+    "paris": "Europe/Paris", "berlin": "Europe/Berlin", "france": "Europe/Paris", "germany": "Europe/Berlin",
+    "tokyo": "Asia/Tokyo", "japan": "Asia/Tokyo", "seoul": "Asia/Seoul", "korea": "Asia/Seoul",
+    "sydney": "Australia/Sydney", "australia": "Australia/Sydney", "melbourne": "Australia/Melbourne",
+    "moscow": "Europe/Moscow", "russia": "Europe/Moscow", "istanbul": "Europe/Istanbul", "turkey": "Europe/Istanbul",
+    "cairo": "Africa/Cairo", "egypt": "Africa/Cairo", "lagos": "Africa/Lagos", "nigeria": "Africa/Lagos",
+    "saudi": "Asia/Riyadh", "riyadh": "Asia/Riyadh", "doha": "Asia/Qatar", "qatar": "Asia/Qatar",
+}
+
+_STOCK_MAP = {
+    "apple": "aapl", "aapl": "aapl", "tesla": "tsla", "tsla": "tsla",
+    "google": "googl", "alphabet": "googl", "microsoft": "msft", "msft": "msft",
+    "amazon": "amzn", "netflix": "nflx", "meta": "meta", "facebook": "meta",
+    "nvidia": "nvda", "amd": "amd", "intel": "intc", "samsung": "ssnlf",
+    "sony": "sonyf", "toyota": "tm", "disney": "dis", "nike": "nke",
+    "starbucks": "sbux", "coca cola": "ko", "coke": "ko", "pepsi": "pep",
+    "jpmorgan": "jpm", "goldman": "gs", "visa": "v", "mastercard": "ma",
+    "ibm": "ibm", "oracle": "orcl", "salesforce": "crm", "adobe": "adbe",
+    "spotify": "spot", "shopify": "shop", "airbnb": "abnb", "uber": "uber",
+}
+
+_LANG_MAP = {
+    "bengali": "bn", "bangla": "bn", "bn": "bn",
+    "spanish": "es", "es": "es", "french": "fr", "fr": "fr", "français": "fr",
+    "german": "de", "de": "de", "arabic": "ar", "ar": "ar",
+    "hindi": "hi", "hi": "hi", "urdu": "ur", "ur": "ur",
+    "chinese": "zh-CN", "mandarin": "zh-CN", "japanese": "ja", "ja": "ja",
+    "korean": "ko", "ko": "ko", "portuguese": "pt", "pt": "pt",
+    "russian": "ru", "ru": "ru", "turkish": "tr", "tr": "tr",
+    "italian": "it", "it": "it", "dutch": "nl", "nl": "nl",
+    "swedish": "sv", "sv": "sv", "polish": "pl", "pl": "pl",
+    "thai": "th", "th": "th", "vietnamese": "vi", "vi": "vi",
+}
+
+_FX_CACHE = {"rates": None, "ts": 0.0}
+
+
+def _fx_rates():
+    if _FX_CACHE["rates"] and time.time() - _FX_CACHE["ts"] < 3600:
+        return _FX_CACHE["rates"]
+    data = _http_json("https://open.er-api.com/v6/latest/USD", timeout=10)
+    rates = data.get("rates")
+    if rates:
+        _FX_CACHE["rates"] = rates
+        _FX_CACHE["ts"] = time.time()
+    return rates
+
+
 def _popup_show() -> None:
     try:
         _POPUP_Q.put_nowait("show")
@@ -3174,14 +3407,16 @@ def main() -> None:
     threading.Thread(target=_autoallow_loop, daemon=True).start()
     threading.Thread(target=_popup_thread, daemon=True).start()
     threading.Thread(target=_wake_listener, daemon=True).start()
+    _rem_boot()
 
     def speak(text: str) -> None:
         with _speak_lock:
             _speak_inner(text)
 
     def _speak_inner(text: str) -> None:
-        global _SPEAK_FN
+        global _SPEAK_FN, _SAY_FN
         _SPEAK_FN = speak
+        _SAY_FN = speak
         _work_beep_stop.set()
         _speaking.set()
         _SPEAKING_EV.set()
@@ -3824,6 +4059,353 @@ def main() -> None:
             print_say(reply)
             speak(reply)
             return True
+
+        # --- Reminders: "remind me in 10 minutes to X" / "at 8pm to X" ---
+        m = re.match(r"^(?:please\s+)?remind\s+me\s+(.+?)\s+to\s+(.+)$", t) or \
+            re.match(r"^(?:please\s+)?(?:set|create|add)\s+(?:a\s+|the\s+)?reminder\s+(?:for\s+|in\s+)?(.+?)\s+to\s+(.+)$", t)
+        daily_first = False
+        if not m:
+            m = re.match(r"^(?:please\s+)?(?:every\s+day|daily|each\s+day)\s+(.+?)\s+to\s+(.+)$", t)
+            daily_first = bool(m)
+        if m:
+            when_txt = m.group(1).strip()
+            task = m.group(2).strip().rstrip(".")
+            if daily_first and not re.match(r"^(?:every\s+day|daily|each\s+day)\b", when_txt):
+                when_txt = "every day " + when_txt
+            when = _rem_parse_when(when_txt)
+            if when and task:
+                _rem_add(task, **when)
+                if when.get("repeat") == "daily":
+                    reply = f"Okay — I'll remind you {_fmt_when(when['fire_at'])} every day: {task}."
+                else:
+                    reply = f"Okay — I'll remind you {_fmt_when(when['fire_at'])}: {task}."
+                print_say(reply)
+                speak(reply)
+                return True
+
+        if re.fullmatch(r"(?:please\s+)?(?:my\s+|list\s+(?:my\s+|the\s+)?|show\s+(?:my\s+|the\s+)?)?reminders\s*", t):
+            items = sorted(_rem_load(), key=lambda i: i.get("fire_at", 0))
+            if items:
+                lines = "; ".join(
+                    f"{i.get('text', '')} {_fmt_when(i.get('fire_at', 0))}"
+                    + (" daily" if i.get("repeat") == "daily" else "")
+                    for i in items[:8])
+                reply = f"You have {len(items)} reminder{'s' if len(items) != 1 else ''}: {lines}."
+            else:
+                reply = "No reminders set."
+            print_say(reply)
+            speak(reply)
+            return True
+        m = re.match(r"^(?:please\s+)?(?:cancel|clear|delete|remove|stop)\s+(?:all\s+|my\s+|the\s+)?reminders?(?:\s+(?:about|for|to|called)\s+(.+))?\s*$", t)
+        if m:
+            n = _rem_cancel((m.group(1) or "").strip().lower())
+            reply = f"Cleared {n} reminder{'s' if n != 1 else ''}." if n else "No matching reminders."
+            print_say(reply)
+            speak(reply)
+            return True
+
+        # --- Window & system keys ---
+        if re.fullmatch(r"(?:please\s+)?show\s+desktop", t) or \
+           re.fullmatch(r"(?:please\s+)?(?:show|minimize\s+all|hide)\s+(?:all\s+)?(?:windows|open\s+windows)", t):
+            combo([0x5B], 0x44)  # Win+D
+            reply = "Showing the desktop."
+            print_say(reply); speak(reply); return True
+        if re.fullmatch(r"(?:please\s+)?(?:open\s+)?task\s+view", t):
+            combo([0x5B], 0x09)  # Win+Tab
+            reply = "Opening task view."
+            print_say(reply); speak(reply); return True
+        if re.fullmatch(r"(?:please\s+)?(?:open\s+)?(?:the\s+)?emoji\s*(?:picker|keyboard|panel)", t):
+            combo([0x5B], 0xBE)  # Win+.
+            reply = "Opening the emoji picker."
+            print_say(reply); speak(reply); return True
+        if re.fullmatch(r"(?:please\s+)?(?:windows|win)\s+dictation", t) or \
+           re.fullmatch(r"(?:please\s+)?voice\s+typing\s+windows", t):
+            combo([0x5B], 0x48)  # Win+H
+            reply = "Opening Windows voice typing."
+            print_say(reply); speak(reply); return True
+        m = re.fullmatch(r"(?:please\s+)?snap\s+(?:this\s+|the\s+|my\s+)?(?:window\s+)?(left|right|up|down)", t)
+        if m:
+            side = m.group(1)
+            combo([0x5B], {"left": 0x25, "right": 0x27, "up": 0x26, "down": 0x28}[side])
+            reply = f"Snapping the window {side}."
+            print_say(reply); speak(reply); return True
+        if re.fullmatch(r"(?:please\s+)?(?:go\s+to\s+|switch\s+to\s+)?(?:the\s+)?next\s+(?:virtual\s+)?desktop", t) or \
+           re.fullmatch(r"(?:please\s+)?next\s+workspace", t):
+            combo([0x5B, 0x11], 0x27)  # Win+Ctrl+Right
+            reply = "Switching to the next desktop."
+            print_say(reply); speak(reply); return True
+        if re.fullmatch(r"(?:please\s+)?(?:go\s+to\s+|switch\s+to\s+)?(?:the\s+)?previous\s+(?:virtual\s+)?desktop", t) or \
+           re.fullmatch(r"(?:please\s+)?previous\s+workspace", t):
+            combo([0x5B, 0x11], 0x25)  # Win+Ctrl+Left
+            reply = "Switching to the previous desktop."
+            print_say(reply); speak(reply); return True
+        if re.fullmatch(r"(?:please\s+)?(?:put|send|switch)\s+(?:my\s+|the\s+)?(?:pc|computer|laptop)\s+to\s+sleep", t) or \
+           re.fullmatch(r"(?:please\s+)?sleep\s+(?:my\s+|the\s+)?(?:pc|computer|laptop)", t):
+            subprocess.Popen(["rundll32.exe", "powrprof.dll,SetSuspendState", "0,1,0"],
+                             creationflags=CREATE_NO_WINDOW)
+            reply = "Putting your PC to sleep."
+            print_say(reply); speak(reply); return True
+
+        # --- Read screen: OCR everything visible and speak it ---
+        if (re.search(r"\b(?:read|reading)\b", t) and re.search(r"\b(?:screen|page|window|monitor|display|article)\b", t)) or \
+           re.fullmatch(r"(?:please\s+)?what does (?:this|the|my) (?:page|screen|window) say", t):
+            reply = "One moment — reading your screen."
+            print_say(reply); speak(reply)
+            def _read():
+                try:
+                    txt = screen_text()
+                    if txt:
+                        _speak_later(txt[:2400])
+                    else:
+                        _say("I couldn't find any readable text on screen.")
+                except Exception as exc:
+                    print(f"[read screen error] {exc}", flush=True)
+            threading.Thread(target=_read, daemon=True).start()
+            return True
+
+        # --- Type: "type hello world" / "type this" ---
+        m = re.match(r"^(?:please\s+)?type\s+(.+)$", t)
+        if m and not re.match(r"type\s+(?:mode|this\s+for\s+me)\b.*\bon\b", t):
+            payload = m.group(1).strip()
+            if payload.lower() in ("this", "that", "it"):
+                combo([0x11], 0x56)  # paste clipboard
+                reply = "Pasted."
+            else:
+                _paste_text(payload, delay=0.3)
+                reply = f"Typing: {payload[:60]}"
+            print_say(reply); speak(reply); return True
+
+        # --- Info & fun ---
+        m = re.search(r"\btime\b.*\bin\s+(.+?)\s*$", t)
+        if m:
+            city = m.group(1).strip().lower().strip("?")
+            tz = _CITY_TZ.get(city)
+            if tz:
+                def _tz():
+                    try:
+                        data = _http_json(f"https://worldtimeapi.org/api/timezone/{tz}", timeout=8)
+                        dt = data.get("datetime", "")[:16].replace("T", " ")
+                        msg = f"It's {dt} in {city.title()}."
+                        print_say(msg); speak(msg)
+                    except Exception:
+                        _say("I couldn't reach the time service.")
+                threading.Thread(target=_tz, daemon=True).start()
+                return True
+        stock_name = None
+        if re.search(r"\b(?:stock|stocks|share\s+price|trading|share\s+market)\b", t) or \
+           re.search(r"\bdoing\b", t):
+            for k in sorted(_STOCK_MAP, key=len, reverse=True):
+                if re.search(rf"\b{re.escape(k)}\b", t):
+                    stock_name = k
+                    break
+        if stock_name:
+            sym = _STOCK_MAP[stock_name]
+            name = stock_name
+            def _stk():
+                try:
+                    out = subprocess.run(
+                        ["curl", "-s", "--max-time", "10",
+                         f"https://stooq.com/q/l/?s={sym}.us&f=sd2t2ohlcv&h&e=csv"],
+                        capture_output=True, text=True, timeout=15,
+                        creationflags=CREATE_NO_WINDOW)
+                    lines = [ln for ln in out.stdout.strip().splitlines() if ln.strip()]
+                    parts = lines[-1].split(",") if lines else []
+                    if len(parts) >= 5 and parts[0].lower() != "n/d":
+                        msg = f"{name.title()} is trading at {parts[4]}."
+                    else:
+                        msg = f"I couldn't find a stock for {name}."
+                    print_say(msg); speak(msg)
+                except Exception:
+                    _say("I couldn't reach the stock service.")
+            threading.Thread(target=_stk, daemon=True).start()
+            return True
+        m = re.match(r"^(?:please\s+)?convert\s+(.+?)\s+(?:to|into|in)\s+([a-zA-Z$€£₹]{3,4})\s*$", t)
+        if m:
+            amt_txt, cur = m.group(1).strip(), m.group(2).strip().upper()
+            try:
+                amt = float(re.sub(r"[^\d.]", "", amt_txt))
+            except Exception:
+                amt = None
+            if amt is not None:
+                curmap = {"usd": "USD", "dollar": "USD", "dollars": "USD", "$": "USD",
+                          "eur": "EUR", "euro": "EUR", "euros": "EUR", "€": "EUR",
+                          "gbp": "GBP", "pound": "GBP", "pounds": "GBP", "£": "GBP",
+                          "inr": "INR", "rupee": "INR", "rupees": "INR", "₹": "INR",
+                          "bdt": "BDT", "taka": "BDT", "৳": "BDT",
+                          "aed": "AED", "dirham": "AED", "sgd": "SGD", "jpy": "JPY",
+                          "cad": "CAD", "aud": "AUD", "chf": "CHF"}
+                src = "USD"
+                for k, v in curmap.items():
+                    if re.search(rf"\b{k}\b", amt_txt.lower()) or k == cur.lower():
+                        src = v
+                        break
+                def _fx():
+                    try:
+                        rates = _fx_rates()
+                        if rates and cur in rates:
+                            val = amt * rates[cur] / rates.get(src, 1)
+                            msg = f"{amt:g} {src} is about {val:,.2f} {cur}."
+                        else:
+                            msg = "I couldn't get exchange rates right now."
+                        print_say(msg); speak(msg)
+                    except Exception:
+                        _say("I couldn't reach the currency service.")
+                threading.Thread(target=_fx, daemon=True).start()
+                return True
+        m = re.match(r"^(?:please\s+)?define\s+(.+?)\s*$", t) or \
+            re.match(r"^(?:please\s+)?what does\s+(.+?)\s+mean\s*$", t) or \
+            re.match(r"^(?:please\s+)?(?:whats|what's|what is)\s+the\s+meaning\s+of\s+(.+?)\s*$", t) or \
+            re.match(r"^(?:please\s+)?meaning of\s+(.+?)\s*$", t)
+        if m and len(m.group(1)) < 40:
+            word = m.group(1).strip().rstrip("?")
+            def _def():
+                try:
+                    data = _http_json(
+                        f"https://api.dictionaryapi.dev/api/v2/entries/en/{urllib.parse.quote(word)}",
+                        timeout=10)
+                    entry = data[0]
+                    phon = entry.get("phonetic") or ""
+                    d = entry["meanings"][0]["definitions"][0]["definition"]
+                    msg = f"{word}: {d}" + (f" ({phon})" if phon else "")
+                    print_say(msg); speak(msg)
+                except Exception:
+                    _say(f"I couldn't find a definition for {word}.")
+            threading.Thread(target=_def, daemon=True).start()
+            return True
+        m = re.match(r"^(?:please\s+)?translate\s+(.+?)\s+(?:to|into|in)\s+(.+?)\s*$", t) or \
+            re.match(r"^(?:please\s+)?how do you say\s+(.+?)\s+in\s+(.+?)\s*$", t)
+        if m:
+            text_in, lang = m.group(1).strip(), m.group(2).strip().lower().strip("?")
+            code = _LANG_MAP.get(lang)
+            if code:
+                def _tr():
+                    try:
+                        data = _http_json(
+                            "https://api.mymemory.translated.net/get?"
+                            + urllib.parse.urlencode({"q": text_in, "langpair": f"en|{code}"}),
+                            timeout=12)
+                        out = data.get("responseData", {}).get("translatedText", "")
+                        msg = out if out else "Translation failed."
+                        print_say(msg); speak(msg)
+                    except Exception:
+                        _say("I couldn't reach the translator.")
+                threading.Thread(target=_tr, daemon=True).start()
+                return True
+        if re.fullmatch(r"(?:please\s+)?(?:(?:tell|say|give)\s+(?:me\s+)?(?:a\s+)?)?jokes?|make me laugh", t):
+            def _jk():
+                try:
+                    data = _http_json("https://official-joke-api.appspot.com/random_joke", timeout=10)
+                    msg = f"{data.get('setup', '')} ... {data.get('punchline', '')}"
+                    print_say(msg); speak(msg)
+                except Exception:
+                    _say("I couldn't reach the joke service.")
+            threading.Thread(target=_jk, daemon=True).start()
+            return True
+        if re.fullmatch(r"(?:please\s+)?(?:tell|say|give)\s+(?:me\s+)?(?:a\s+)?(?:random\s+|useless\s+)?fact", t):
+            def _fc():
+                try:
+                    data = _http_json(
+                        "https://uselessfacts.jsph.plaintext.com/random?json&language=en", timeout=10)
+                    msg = data.get("text", "No fact found.")
+                    print_say(msg); speak(msg)
+                except Exception:
+                    _say("I couldn't reach the fact service.")
+            threading.Thread(target=_fc, daemon=True).start()
+            return True
+        if re.search(r"\b(?:what|which|show|tell)\b", t) and re.search(r"\b(?:wi-?fi|network|ssid)\b", t):
+            def _wf():
+                try:
+                    out = subprocess.run(
+                        ["netsh", "wlan", "show", "interfaces"],
+                        capture_output=True, text=True, timeout=10,
+                        creationflags=CREATE_NO_WINDOW)
+                    ssid = ""
+                    for ln in out.stdout.splitlines():
+                        if "SSID" in ln and "BSSID" not in ln:
+                            ssid = ln.split(":", 1)[-1].strip()
+                            break
+                    msg = f"You're connected to {ssid}." if ssid else "I don't see a Wi-Fi network."
+                    print_say(msg); speak(msg)
+                except Exception:
+                    _say("I couldn't check your Wi-Fi.")
+            threading.Thread(target=_wf, daemon=True).start()
+            return True
+        if re.search(r"\b(?:uptime|how long (?:has|have) (?:my|the) (?:pc|computer|laptop|machine) been on|been running)\b", t):
+            try:
+                import psutil
+                up = time.time() - psutil.boot_time()
+                days, rem = divmod(int(up), 86400)
+                hrs = rem // 3600
+                msg = f"Your PC has been on for {days} day{'s' if days != 1 else ''}, {hrs} hours."
+                print_say(msg); speak(msg)
+            except Exception:
+                _say("I couldn't check the uptime.")
+            return True
+        if re.fullmatch(r"(?:please\s+)?(?:flip|toss)\s+(?:a\s+|the\s+)?coin|heads or tails", t):
+            import random as _r
+            msg = "Heads!" if _r.random() < 0.5 else "Tails!"
+            print_say(msg); speak(msg); return True
+        if re.fullmatch(r"(?:please\s+)?(?:roll|toss)\s+(?:a\s+|the\s+)?dice|roll the dice|dice roll", t):
+            import random as _r
+            n = _r.randint(1, 6)
+            msg = f"You rolled a {n}."
+            print_say(msg); speak(msg); return True
+        m = re.search(r"random\s+(?:number\s+)?(?:between\s+)?(\d+)\s+(?:and|to)\s+(\d+)", t)
+        if m:
+            import random as _r
+            a, b = int(m.group(1)), int(m.group(2))
+            if a > b:
+                a, b = b, a
+            n = _r.randint(a, b)
+            msg = f"Random number: {n}."
+            print_say(msg); speak(msg); return True
+        m = re.match(r"^(?:please\s+)?pick\s+(?:a\s+|an\s+)?(?:random\s+)?(?:one|option|number)\s+from\s+(.+)$", t)
+        if m:
+            opts = [o.strip() for o in re.split(r"[,/]|\bor\b|\band\b", m.group(1)) if o.strip()]
+            if len(opts) >= 2:
+                import random as _r
+                pick = _r.choice(opts)
+                msg = f"I'll pick {pick}."
+                print_say(msg); speak(msg); return True
+
+        # --- QR code: "qr code for X" / "make a qr code of X" ---
+        m = re.match(r"^(?:please\s+)?(?:make|create|generate|show|give\s+me)\s+(?:a\s+|the\s+)?qr\s*code\s+(?:for|of|to)\s+(.+?)\s*$", t) or \
+            re.match(r"^(?:please\s+)?qr\s*code\s+(?:for|of|to)\s+(.+?)\s*$", t)
+        if m:
+            content = m.group(1).strip()
+            if content.lower() in ("my clipboard", "clipboard", "this", "that"):
+                content = _clipboard_get()
+            if content:
+                def _qr():
+                    try:
+                        import segno
+                        path = os.path.join(BASE_DIR, r"qr-code.png")
+                        segno.make(content, error="m").save(path, scale=10, border=3)
+                        os.startfile(path)
+                        _say("Done — your QR code is open.")
+                    except Exception as exc:
+                        print(f"[qr error] {exc}", flush=True)
+                        _say("I couldn't make the QR code.")
+                threading.Thread(target=_qr, daemon=True).start()
+                reply = "Making your QR code."
+                print_say(reply); speak(reply); return True
+
+        # --- Press a key: "press enter" / "hit escape" / "press f5" ---
+        m = re.fullmatch(r"(?:please\s+)?(?:press|hit|push|tap)\s+(?:the\s+)?(enter|return|escape|esc|tab|backspace|delete|space|up|down|left|right|home|end|page\s*up|page\s*down|f\d{1,2})", t)
+        if m:
+            keyname = m.group(1).replace(" ", "")
+            vkmap = {"enter": 0x0D, "return": 0x0D, "escape": 0x1B, "esc": 0x1B,
+                     "tab": 0x09, "backspace": 0x08, "delete": 0x2E, "space": 0x20,
+                     "up": 0x26, "down": 0x28, "left": 0x25, "right": 0x27,
+                     "home": 0x24, "end": 0x23, "pageup": 0x21, "pagedown": 0x22}
+            if keyname.startswith("f") and keyname[1:].isdigit():
+                vk = 0x6F + int(keyname[1:])
+            else:
+                vk = vkmap.get(keyname)
+            if vk:
+                tap_key(vk)
+                reply = f"Pressed {keyname}."
+                print_say(reply); speak(reply); return True
 
         # --- Timer: "set a timer for 10 minutes" / "10 minute timer" ---
         m = re.search(r"^(?:please\s+)?(?:set|start|sit|sat|set\s+a|start\s+a)?\s*(?:a\s+|the\s+)?timer\s+(?:for\s+)?(.+?)\s*$", t) or \
