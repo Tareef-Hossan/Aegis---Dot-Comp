@@ -553,20 +553,49 @@ def _norm_spoken_url(raw: str) -> str:
     return u
 
 
-def _whatsapp_call(number: str) -> str:
-    """Open the WhatsApp chat for a number. WhatsApp has no click-to-call
-    API, so this opens the chat — the user taps the call button.
-    Returns 'chat' | 'fail'."""
+def _whatsapp_call(number: str, video: bool = False) -> str:
+    """Open the WhatsApp chat for a number, then auto-click the call button.
+    Returns 'calling' | 'chat' | 'fail'."""
     digits = re.sub(r"\D", "", number)
     if len(digits) < 6:
         return "fail"
+    opened = False
     for uri in (f"whatsapp://send?phone={digits}", f"https://wa.me/{digits}"):
         try:
             os.startfile(uri)
-            return "chat"
+            opened = True
+            break
         except Exception:
             continue
-    return "fail"
+    if not opened:
+        return "fail"
+    threading.Thread(target=_wa_click_call, args=(video,), daemon=True).start()
+    return "calling"
+
+
+def _wa_click_call(video: bool) -> None:
+    """After a WhatsApp chat opens, find and click the call/video icon.
+    Vision grid-locate first (icons have no text), OCR fallback."""
+    time.sleep(6)  # let the chat window load
+    target = ("the video call camera icon in the WhatsApp chat header"
+              if video else
+              "the voice call phone icon in the WhatsApp chat header")
+    hit = None
+    if _vlm_available():
+        try:
+            v = _vision_locate(target)
+            if v:
+                hit = (v[0], v[1], "call")
+        except Exception as exc:
+            print(f"[wa call vision error] {exc}", flush=True)
+    if not hit:
+        for label in (("video call", "video") if video else ("voice call", "call", "phone")):
+            hit = _ocr_find(label)
+            if hit:
+                break
+    if hit:
+        _click(hit[0], hit[1])
+        print(f"[wa] clicked {'video ' if video else ''}call at {hit[0]},{hit[1]}", flush=True)
 
 
 # ---------------- Volume + Bluetooth ----------------
@@ -962,7 +991,27 @@ _WAKE = {"on": True, "model": None, "thread": None}
 # Armed command: after "hey aegis", the listener keeps capturing the NEXT
 # thing you say — pressing Ctrl+Insert then runs that text instantly.
 _ARMED = {"awaiting": False, "until": 0.0, "pcm": []}
+_DICTATION = {"on": False}  # voice-typing mode: PTT transcribes → types text
 _WAKE_STREAM_OPEN = threading.Event()  # set while wake listener holds the mic
+
+
+def _dictation_type(text: str) -> bool:
+    """Dictation mode: type the transcript into the focused window instead of
+    running it as a command. Returns True if it consumed the utterance."""
+    if not _DICTATION["on"]:
+        return False
+    if re.match(r"^(?:dictation\s+(?:off|stop)|stop\s+dictation|exit\s+dictation|"
+                r"turn\s+off\s+dictation|disable\s+dictation)\b",
+                text.strip().lower()):
+        return False  # let the command handler switch dictation off
+    typed = re.sub(r"\s+", " ", text).strip()
+    typed = re.sub(r"\bnew\s+line\b", "\n", typed)
+    typed = re.sub(r"\bnew\s+paragraph\b", "\n\n", typed)
+    if not typed:
+        return True
+    _paste_text(typed + " ", delay=0.2, press_enter=False)
+    print(f"[dictation] typed: {typed[:80]}", flush=True)
+    return True
 
 
 def _popup_show() -> None:
@@ -3525,23 +3574,28 @@ def main() -> None:
             return True
 
         # --- Contacts: call / add / remove / list ---
-        m = re.match(r"^(?:please\s+)?(?:call|phone|ring|dial|contact|reach|texts?|messages?|messes?|dm)\s+(?:my\s+|the\s+)?(.+?)\s*$", t)
+        m = re.match(r"^(?:please\s+)?(?:(video|facetime|video\s*chat)\s+)?(?:call|phone|ring|dial|contact|reach|texts?|messages?|messes?|dm)\s+(?:my\s+|the\s+)?(.+?)\s*$", t)
         if m:
-            who = m.group(1).strip()
+            video = bool(m.group(1))
+            who = m.group(2).strip()
             who = re.sub(r"^(?:a\s+|an\s+|the\s+)?contact\s+", "", who)
             found = _contact_find(who)
             if found:
                 name, num = found
-                result = _whatsapp_call(num)
+                result = _whatsapp_call(num, video=video)
                 reply = (
-                    f"I opened the WhatsApp chat for {name} — tap the call button to ring them."
+                    f"Calling {name} on WhatsApp."
+                    if result == "calling"
+                    else f"I opened the WhatsApp chat for {name} — tap the call button to ring them."
                     if result == "chat"
                     else f"I couldn't reach {name} on WhatsApp."
                 )
             elif re.sub(r"\D", "", who) and len(re.sub(r"\D", "", who)) >= 6:
-                result = _whatsapp_call(who)
+                result = _whatsapp_call(who, video=video)
                 reply = (
-                    "I opened the WhatsApp chat — tap the call button."
+                    "Calling them on WhatsApp."
+                    if result == "calling"
+                    else "I opened the WhatsApp chat — tap the call button."
                     if result == "chat"
                     else "I couldn't place that call."
                 )
@@ -3832,6 +3886,71 @@ def main() -> None:
                     reply += " Stopped."
             else:
                 reply = "The stopwatch isn't running. Say 'start stopwatch' first."
+            print_say(reply)
+            speak(reply)
+            return True
+
+        # --- Dictation mode: speak → it types ---
+        if re.match(r"^(?:please\s+)?(?:dictation|voice\s+typing|type\s+mode|dictate)\s+"
+                    r"(?:on|start|enable|begin|activate)\s*$", t):
+            _DICTATION["on"] = True
+            reply = ("Dictation on. Hold insert, say what you want typed, and "
+                     "I'll put it on screen. Say dictation off when you're done.")
+            print_say(reply)
+            speak(reply)
+            return True
+        if re.match(r"^(?:please\s+)?(?:dictation|voice\s+typing|type\s+mode|dictate)\s+"
+                    r"(?:off|stop|disable|end|deactivate)\s*$", t):
+            _DICTATION["on"] = False
+            reply = "Dictation off."
+            print_say(reply)
+            speak(reply)
+            return True
+
+        # --- System: lock PC / recycle bin / IP / camera ---
+        if re.match(r"^(?:please\s+)?lock\s+(?:my\s+|the\s+|this\s+)?"
+                    r"(?:pc|computer|laptop|screen|workstation|session)\s*$", t) or t == "lock pc":
+            subprocess.Popen(["rundll32.exe", "user32.dll,LockWorkStation"],
+                             creationflags=CREATE_NO_WINDOW)
+            reply = "Locking your PC."
+            print_say(reply)
+            speak(reply)
+            return True
+        if re.match(r"^(?:please\s+)?empty\s+(?:the\s+|my\s+)?recycle\s*bin\s*$", t):
+            def _bin():
+                try:
+                    subprocess.run(
+                        ["powershell", "-NoProfile", "-Command",
+                         "Clear-RecycleBin -Force -ErrorAction SilentlyContinue"],
+                        capture_output=True, timeout=30, creationflags=CREATE_NO_WINDOW)
+                except Exception:
+                    pass
+            threading.Thread(target=_bin, daemon=True).start()
+            reply = "Emptying the recycle bin."
+            print_say(reply)
+            speak(reply)
+            return True
+        if re.match(r"^(?:please\s+)?(?:what(?:'s| is| are)\s+)?my\s+ip(?:\s+address)?\s*$", t) \
+                or re.match(r"^(?:please\s+)?what(?:'s| is)\s+my\s+public\s+ip\s*$", t):
+            def _ip():
+                try:
+                    out = subprocess.run(
+                        ["curl", "-s", "--max-time", "8", "https://api.ipify.org"],
+                        capture_output=True, text=True, timeout=12,
+                        creationflags=CREATE_NO_WINDOW)
+                    ip = out.stdout.strip()
+                    msg = f"Your IP address is {ip}." if ip else "I couldn't get your IP."
+                    print_say(msg)
+                    speak(msg)
+                except Exception:
+                    pass
+            threading.Thread(target=_ip, daemon=True).start()
+            return True
+        if re.match(r"^(?:please\s+)?open\s+(?:the\s+)?camera\s*$", t):
+            subprocess.Popen(
+                ["explorer.exe", "shell:AppsFolder\\Microsoft.WindowsCamera_8wekyb3d8bbwe!App"],
+                creationflags=CREATE_NO_WINDOW)
+            reply = "Opening the camera."
             print_say(reply)
             speak(reply)
             return True
@@ -5130,6 +5249,9 @@ def main() -> None:
                         print(f"[wake-stt error] {exc}", flush=True)
                         text = ""
                     if text and text.strip(" .,!?;:'\""):
+                        if _dictation_type(text):
+                            _popup_hide()
+                            continue
                         print(f"\n\nYou (wake): {text}", flush=True)
                         _popup_hide()
                         try:
@@ -5186,6 +5308,8 @@ def main() -> None:
                     pass
                 continue
             text = correct_with_wordlist(text)
+            if _dictation_type(text):
+                continue
 
             job = handle_command(text)
             if job is not None:
