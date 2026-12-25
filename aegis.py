@@ -1194,6 +1194,44 @@ def _speak_later(text: str, chunk: int = 700) -> None:
     threading.Thread(target=_run, daemon=True).start()
 
 
+# ---------------- Form automation (web portals, logbooks, etc.) ----------------
+def _form_fill_pos(pos, value: str, side: str = "below") -> bool:
+    """Click the control at `pos` (label center) offset toward the input,
+    then paste `value`. side='below' → input under label; 'right' → cell."""
+    dx, dy = (0, 38) if side == "below" else (150, 0)
+    _click(pos[0] + dx, pos[1] + dy)
+    time.sleep(0.7)
+    try:
+        combo([0x11], 0x41)          # Ctrl+A — select existing text
+        time.sleep(0.15)
+        _set_clipboard(value)
+        time.sleep(0.2)
+        combo([0x11], 0x56)          # Ctrl+V
+    except Exception as exc:
+        print(f"[form fill error] {exc}", flush=True)
+        return False
+    return True
+
+
+def _form_select_pos(pos, option: str) -> bool:
+    """Open the dropdown under label `pos`, then click `option` in the list."""
+    _click(pos[0], pos[1] + 38)      # dropdown control sits under its label
+    time.sleep(1.2)
+    opt = _ocr_find(option)
+    if not opt and _vlm_available():
+        try:
+            v = _vision_locate(
+                f"the dropdown menu option '{option}' that just opened")
+            if v:
+                opt = (v[0], v[1], option)
+        except Exception:
+            pass
+    if not opt:
+        return False
+    _click(opt[0], opt[1])
+    return True
+
+
 _SAY_FN = None  # set alongside _SPEAK_FN for module-level long speech
 
 _CITY_TZ = {
@@ -2635,6 +2673,9 @@ def _ocr_find(query: str):
                 continue
             if q in tl:
                 s = 100 + len(q)
+                # word-boundary bonus: "age" must beat "manage-ment" etc.
+                if re.search(rf"(?<![a-z]){re.escape(q)}(?![a-z])", tl):
+                    s += 60
             elif qwords and all(w in tl for w in qwords):
                 s = 60 + len(qwords)
             elif qwords and any(w in tl for w in qwords):
@@ -4427,6 +4468,72 @@ def main() -> None:
                 tap_key(vk)
                 reply = f"Pressed {keyname}."
                 print_say(reply); speak(reply); return True
+
+        # --- Form fill: "write 40 in age" / "type CT scan into brief description" ---
+        m = re.match(r"^(?:please\s+)?(?:write|type|enter|put|fill)\s+(.+?)\s+"
+                     r"(in|into|inside|for)\s+(?:the\s+|a\s+|an\s+)?(.+?)\s*$", t)
+        if m:
+            value, field = m.group(1).strip(), m.group(3).strip()
+            if (2 < len(field) < 60 and 0 < len(value) < 300
+                    and not re.fullmatch(r"[\d\s:.,/%\-]+", field)):
+                pos = _ocr_find(field)
+                if pos:
+                    def _ff():
+                        ok = _form_fill_pos(pos, value)
+                        _say(f"Filled {field} with: {value[:60]}"
+                             if ok else f"I couldn't type into {field}.")
+                    threading.Thread(target=_ff, daemon=True).start()
+                    reply = f"Filling {field}."
+                    print_say(reply); speak(reply); return True
+                # field not visible — fall through to normal handling
+
+        # --- Form fill, cell to the right: "write 5 next to ct scan" ---
+        m = re.match(r"^(?:please\s+)?(?:write|type|enter|put|fill)\s+(.+?)\s+"
+                     r"(?:next to|beside|by|after)\s+(?:the\s+|a\s+|an\s+)?(.+?)\s*$", t)
+        if m:
+            value, field = m.group(1).strip(), m.group(2).strip()
+            if 2 < len(field) < 60 and 0 < len(value) < 300:
+                pos = _ocr_find(field)
+                if pos:
+                    def _fr():
+                        ok = _form_fill_pos(pos, value, side="right")
+                        _say(f"Filled {field} with: {value[:60]}"
+                             if ok else f"I couldn't type into {field}.")
+                    threading.Thread(target=_fr, daemon=True).start()
+                    reply = f"Filling next to {field}."
+                    print_say(reply); speak(reply); return True
+
+        # --- Dropdown select: "select gynaecology in case type" ---
+        m = re.match(r"^(?:please\s+)?(?:select|choose|pick)\s+(.+?)\s+"
+                     r"(?:in|from|for)\s+(?:the\s+|a\s+|an\s+)?(.+?)\s*$", t)
+        if m:
+            option, field = m.group(1).strip(), m.group(2).strip()
+            if 2 < len(field) < 60 and 0 < len(option) < 120:
+                pos = _ocr_find(field)
+                if pos:
+                    def _fs():
+                        ok = _form_select_pos(pos, option)
+                        _say(f"Selected {option} in {field}."
+                             if ok else f"I couldn't select {option} in {field}.")
+                    threading.Thread(target=_fs, daemon=True).start()
+                    reply = f"Selecting {option} in {field}."
+                    print_say(reply); speak(reply); return True
+
+        # --- Menu/tab nav: "go to dashboard" / "click on training assessment" ---
+        m = re.match(r"^(?:please\s+)?(?:go to|navigate to|open the tab|click on)\s+"
+                     r"(?:the\s+)?(.+?)\s*$", t)
+        if m:
+            dest = m.group(1).strip()
+            if 2 < len(dest) < 60 and not re.search(
+                    r"\b(?:sleep|website|url|google|youtube)\b", dest):
+                pos = _ocr_find(dest)
+                if pos:
+                    def _nav():
+                        _click(pos[0], pos[1])
+                        _say(f"Opened {dest}.")
+                    threading.Thread(target=_nav, daemon=True).start()
+                    reply = f"Going to {dest}."
+                    print_say(reply); speak(reply); return True
 
         # --- Timer: "set a timer for 10 minutes" / "10 minute timer" ---
         m = re.search(r"^(?:please\s+)?(?:set|start|sit|sat|set\s+a|start\s+a)?\s*(?:a\s+|the\s+)?timer\s+(?:for\s+)?(.+?)\s*$", t) or \
