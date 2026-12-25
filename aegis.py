@@ -3261,6 +3261,12 @@ def main() -> None:
     print("  Say 'stop' to shut down.")
     print("=" * 50, flush=True)
 
+    # Popup goes up immediately so the user sees Aegis is alive while the
+    # heavy models (engine, TTS, Whisper) spend ~60s loading.
+    threading.Thread(target=_popup_thread, daemon=True).start()
+    time.sleep(0.3)
+    _popup_text("Starting up…")
+
     # ---------------- Aegis engine + agent ----------------
     from aegis_core.core.config import load_config
     from aegis_core.engine import get_engine
@@ -3279,6 +3285,7 @@ def main() -> None:
     _, engine = resolved
     model = config.intelligence.default_model or "qwen3.5:2b"
     print(f"Engine ready — model: {model}", flush=True)
+    _popup_text("Brain online…")
 
     # Build tool instances from config.tools.enabled
     tool_instances = []
@@ -3418,9 +3425,10 @@ def main() -> None:
 
     threading.Thread(target=_hotkey_listener, daemon=True).start()
     threading.Thread(target=_autoallow_loop, daemon=True).start()
-    threading.Thread(target=_popup_thread, daemon=True).start()
     threading.Thread(target=_wake_listener, daemon=True).start()
     _rem_boot()
+    _popup_text("Ready — say 'hey aegis'")
+    threading.Timer(4.0, _popup_hide).start()
 
     def speak(text: str) -> None:
         with _speak_lock:

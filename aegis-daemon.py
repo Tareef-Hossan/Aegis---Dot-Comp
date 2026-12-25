@@ -3,7 +3,7 @@
 Runs hidden (pythonw). If Aegis exits for ANY reason — crash, kill,
 accidental close — it is restarted after 3 seconds.
 
-Run: pythonw G:\\Aegis\\aegis-daemon.py
+Run: pythonw G:\\OpenJarvis-app\\aegis-daemon.py
 """
 
 import os
@@ -50,15 +50,15 @@ def ptt_down() -> bool:
     return bool(ins and ctl)
 
 
-BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 PYDIR = os.path.dirname(sys.executable)
 PY = os.path.join(PYDIR, "python.exe")
 if not os.path.exists(PY):
     PY = sys.executable
-SCRIPT = os.path.join(BASE_DIR, "aegis.py")
-CWD = BASE_DIR
-LOG = os.path.join(BASE_DIR, "daemon.log")
-STOP_FLAG = os.path.join(BASE_DIR, "aegis.stop")
+_ROOT = os.path.dirname(os.path.abspath(__file__))
+SCRIPT = os.path.join(_ROOT, "aegis.py")
+CWD = _ROOT
+LOG = os.path.join(_ROOT, "daemon.log")
+STOP_FLAG = os.path.join(_ROOT, "aegis.stop")
 HIDDEN_FLAGS = (
     subprocess.CREATE_NO_WINDOW
     | subprocess.CREATE_NEW_PROCESS_GROUP
@@ -70,9 +70,41 @@ def log(msg: str) -> None:
         f.write(f"{time.strftime('%H:%M:%S')} {msg}\n")
 
 
+OLLAMA_EXE = r"G:\ollama\app\ollama.exe"
+
+
+def ensure_ollama() -> None:
+    """Make sure the Ollama backend is serving on :11434 — hidden, no window.
+    If it's already up (ollama app, manual serve) this is a no-op."""
+    import socket
+    try:
+        with socket.create_connection(("127.0.0.1", 11434), timeout=1):
+            return
+    except OSError:
+        pass
+    import shutil
+    exe = OLLAMA_EXE if os.path.exists(OLLAMA_EXE) else shutil.which("ollama")
+    if not exe:
+        cand = os.path.expandvars(
+            r"%LOCALAPPDATA%\Programs\Ollama\ollama.exe")
+        exe = cand if os.path.exists(cand) else None
+    if not exe:
+        log("ollama exe not found — skipping")
+        return
+    try:
+        subprocess.Popen([exe, "serve"], cwd=os.path.dirname(exe) or CWD,
+                         creationflags=HIDDEN_FLAGS, close_fds=True)
+        log("ollama serve started (hidden)")
+        time.sleep(2)
+    except Exception as exc:
+        log(f"ollama start failed: {exc}")
+
+
 def main() -> None:
     log("watchdog started")
+    ensure_ollama()
     while True:
+        ensure_ollama()
         env = os.environ.copy()
         env["AEGIS_HIDDEN"] = "1"
         proc = subprocess.Popen([PY, SCRIPT], cwd=CWD, env=env,
